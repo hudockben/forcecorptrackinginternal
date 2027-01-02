@@ -588,7 +588,10 @@ async function restores() {
   const lv2 = await propose('jordan.m', 'propose_purchase_order_restore', { division: 'turf', po: 'PO-0118' }, { message: 'restore PO-0118' });
   ok('level 2 cannot restore an order', !lv2.card && /level 3/.test(lv2.error || ''), lv2.error || lv2.card);
   const r = await propose('buyer.three', 'propose_purchase_order_restore', { division: 'turf', po: 'PO-0118' }, { message: 'restore PO-0118 in turf' });
-  ok('purchasing level 3 can (the DELETE endpoint\'s tier)', r.card && r.card.kind === 'po.restore', r.error || r.card);
+  // The DELETE endpoint's tier (canDeleteOrder): since the owner's call of
+  // 2026-12-30, central purchasing no longer deletes or restores a division's order.
+  ok('nor can purchasing level 3 restore a Turf order (the DELETE endpoint\'s tier)', !r.card
+    && /Central purchasing does not restore Turf Management orders/.test(r.error || ''), r.error || r.card);
   const a = await propose('alex.r', 'propose_purchase_order_restore', { division: 'turf', po: 'PO-0118' }, { message: 'restore PO-0118', thread: t });
   ok('its number is taken now, so the card gives it a new one and says so', a.card && a.card.record !== 'PO-0118'
     && /PO-0118 is now used by another order/.test(flat(a.card.sections)), a.error || a.card);

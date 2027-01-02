@@ -267,7 +267,6 @@ function startServer() {
     if (p === '/mathis.html') return file(res, src('mathis.html'), 'text/html; charset=utf-8');
     if (p === '/mathis.js') return file(res, src('mathis.js'), 'text/javascript; charset=utf-8');
     if (p === '/folder-upload.js') return file(res, src('folder-upload.js'), 'text/javascript; charset=utf-8');
-    if (p === '/mathis-neurons.js') return file(res, src('mathis-neurons.js'), 'text/javascript; charset=utf-8');
     if (p === '/plan-upload.js') return file(res, src('plan-upload.js'), 'text/javascript; charset=utf-8');
     res.writeHead(404); res.end();
   });

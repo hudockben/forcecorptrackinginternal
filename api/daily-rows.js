@@ -33,6 +33,9 @@ const qtyOnce = require('./lib/qty-once');
 // Days stored before that fix: listed for level 3 and admin, each fixed by a
 // person with a confirm, and undone within 24 hours (api/lib/qty-review.js).
 const qtyReview = require('./lib/qty-review');
+// An order a tab still deletes below level 3: its deliveries' cost rows stay
+// on the job (api/lib/po-kept-rows.js).
+const poKept = require('./lib/po-kept-rows');
 
 // After job rows are written or deleted, the orders they name follow — see
 // "Deliveries recorded from Daily Tracking" in api/lib/po-sync.js. A row that
@@ -1661,6 +1664,14 @@ module.exports = async (req, res) => {
             timesheet_entry_id: String(existingDt.timesheet_entry_id),
           });
         }
+        // A delivery's row whose order the list save just kept, deleted by a
+        // tab that still draws the order's ✕ below level 3 (it sends this
+        // delete beside that save): not done, and written again so the tab
+        // takes it back with its next read. See api/lib/po-kept-rows.js.
+        const keptBy = poKept.keptLogin(payload, division);
+        if (keptBy && await poKept.isKept(sql, { companyCode, division, username: keptBy, rowId: String(id) })) {
+          return res.json({ ok: true, rowKept: true });
+        }
         // The row is tombstoned in the statement that deletes it, whatever it
         // is: a write of it still queued in another tab, or a tab that read
         // it before the delete, must not put it back on the job (nor, for a
@@ -1699,13 +1710,30 @@ module.exports = async (req, res) => {
             RETURNING row_id
           `;
         }
+        // The same, where that save marked the row just as this delete went
+        // through: put back at once, as it was. Its answer names no order: the
+        // tab that sent it took the order off its screen, and gets it back
+        // from that save's answer, which a newer copy here would make it pass
+        // over (_drAdoptPO keeps the newest copy of each order).
+        const tookOne = Array.isArray(gone) && gone.length > 0;
+        if (keptBy && tookOne) {
+          const back = await poKept.settleKept(sql, { companyCode, division, username: keptBy, rowIds: [String(id)] });
+          if (back.restoredRowIds.includes(String(id))) return res.json({ ok: true, rowKept: true });
+        }
         await letGoOfRows(gone);
         // The order it was a delivery on loses it: a Daily Tracking line goes,
         // a line raised on the order is detached (its delivery still happened).
         // Taken a moment ago with its ticket or inventory entry: the order as
         // that left it (ordersOfTakenRow).
         const po = (await syncOrders(sql, companyCode, division, [], [String(id)]))
-          || (Array.isArray(gone) && gone.length ? undefined : await ordersOfTakenRow(sql, companyCode, division, id));
+          || (tookOne ? undefined : await ordersOfTakenRow(sql, companyCode, division, id));
+        // ...and where that save marked it (or put it back) while this was
+        // letting go of its delivery: the row back on the job, the delivery
+        // linked to it again, and the answer names no order, as above.
+        if (keptBy && tookOne) {
+          const back = await poKept.settleKept(sql, { companyCode, division, username: keptBy, rowIds: [String(id)] });
+          if (back.list) return res.json({ ok: true, rowKept: true });
+        }
         return res.json({ ok: true, ...(po ? { po } : {}) });
       } else if (projectId) {
         // Every row of the job in this division, a payroll row's too (as

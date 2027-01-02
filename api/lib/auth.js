@@ -337,6 +337,28 @@ function hasDivisionAccess(payload, division) {
   return division === 'turf';
 }
 
+// The Scheduler and Executive pages let in only a platform admin or a login
+// whose role map names that division (scheduler.html hasAccess, executive.html
+// hasExecAccess). hasDivisionAccess also lets in an older account with no role
+// map that holds either through users.divisions or the company's
+// allowed_divisions, which those pages turn away.
+const MAP_ONLY_DIVISIONS = Object.freeze(['scheduler', 'executive']);
+
+/**
+ * Whether this caller holds `division` the way its page lets it in. For the
+ * Scheduler and Executive (MAP_ONLY_DIVISIONS): a platform admin, or an
+ * explicit role-map entry other than no_access. Any other division:
+ * hasDivisionAccess. The one copy of the rule: the Scheduler and Executive
+ * endpoints, the Scheduler's keys in api/data, and Mathis's help ask it.
+ */
+function mapOnlyHeld(payload, division) {
+  if (!MAP_ONLY_DIVISIONS.includes(division)) return hasDivisionAccess(payload, division);
+  if (!payload) return false;
+  if (payload.isPlatformAdmin) return true;
+  const dr = payload.divisionRoles;
+  return Boolean(dr && typeof dr === 'object' && dr[division] && dr[division] !== 'no_access');
+}
+
 /**
  * May this caller read and write division `division`'s PURCHASE ORDERS?
  *
@@ -392,11 +414,24 @@ function poCapabilities(payload, division) {
     ? capabilities(payload, PO_GENERAL_DIVISION)
     : null;
 
-  if (!own && !viaPurchasing) return { level: 'no_access', canUpload: false, canManage: false, canDelete: false };
+  if (!own && !viaPurchasing) return { level: 'no_access', canUpload: false, canManage: false, canDelete: false, canDeleteOrder: false };
 
   const canUpload = Boolean((own && own.canUpload) || (viaPurchasing && viaPurchasing.canUpload));
   const canManage = Boolean((own && own.canManage) || (viaPurchasing && viaPurchasing.canManage));
   const canDelete = Boolean(own && own.canDelete);
+  // Deleting a whole ORDER, and bringing a deleted one back, stays with the
+  // division the order is in: level 3 or admin there, from `own` alone. The
+  // owner's call (2026-12-30): central purchasing — a login that reaches a
+  // division's orders only through its Purchasing role — approves, edits and
+  // records deliveries on them (canManage above still travels) but no longer
+  // deletes them. The General list's division IS purchasing, so Purchasing
+  // level 3 and admin keep deleting General orders. A platform admin is admin
+  // everywhere (levelFor), and a company admin holding admin in a division
+  // deletes there as before. The one rule for every path that takes an order
+  // away: the DELETE and the restore below (api/purchase-orders.js), Mathis's
+  // po.delete and po.restore (api/lib/mathis-actions/policy.js) and their
+  // Undo, and purchase-orders.html capsFor, which mirrors it.
+  const canDeleteOrder = Boolean(own && own.canManage);
 
   return {
     // Derived from the booleans, never carried over from whichever role won.
@@ -411,8 +446,9 @@ function poCapabilities(payload, division) {
     // from `own` alone — a purchasing administrator is an administrator of
     // purchasing, not of paving's document vault. Note this is a narrower thing
     // than canManage above, which does travel: purchasing owning the life of an
-    // order it raised is the feature.
+    // order it raised is the feature — short of deleting it (canDeleteOrder).
     canDelete,
+    canDeleteOrder,
   };
 }
 
@@ -698,6 +734,8 @@ module.exports = {
   requireDivision,
   hasDivisionAccess,
   hasAnyDivisionAccess,
+  MAP_ONLY_DIVISIONS,
+  mapOnlyHeld,
   normalizeDivision,
   divisionForKey,
   isSharedKey,

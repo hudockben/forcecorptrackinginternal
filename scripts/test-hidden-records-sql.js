@@ -369,7 +369,8 @@ async function testJobReads() {
 async function testJobSaves() {
   console.log('\n[a sales save keeps the card as stored, from its own copy or an older tab\'s full copy]');
   await setup();
-  const { SALES_KEPT_CARD_DETAIL } = require(path.join(ROOT, 'api/lib/job-money-keep.js'));
+  const { salesKeptDetail } = require(path.join(ROOT, 'api/lib/job-money-keep.js'));
+  const { SALES_HIDDEN_JOB_KEYS } = require(path.join(ROOT, 'api/lib/money-redact.js'));
   for (const [d, key, sales, l1] of [['turf', 'fct_project_hj1', 'T_SALES', 'T_L1'], ['paving', 'fct_paving_project_hj2', 'P_SALES', 'P_L1']]) {
     const id = key.replace(/^.*project_/, '');
     // Its own copy, read without the card: the end date changed.
@@ -386,20 +387,26 @@ async function testJobSaves() {
     after = await stored(key);
     assert(`${d}:   again: 200, the card as stored`, r.statusCode === 200 && CARD_KEYS.every(k => J(after[k]) === J(CARD[k])) && after.status === 'Substantially Complete', show(r));
 
-    // An older tab's full copy (read before this rule, as level 1 reads it now), as it was.
+    // An older tab's full copy (read before this rule, as level 1 reads it
+    // now), as it was. Every hidden key it carries is named kept, changed or
+    // not (SF-009, owner's call of 2026-12-29: by what was sent, never by the
+    // stored value), with the card's line.
     await put(key, JOB(id));
     const full = (await call(H.data, 'GET', { key }, undefined, U[l1])).body.value;
+    const sentHidden = SALES_HIDDEN_JOB_KEYS.filter(k => has(full, k));
     r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, full, { dailyRows: [] }), costFree: true }, U[sales]);
     after = await stored(key);
-    assert(`${d}: ${sales} saves an older tab's full copy unchanged: 200, the card as stored, nothing named kept`,
-      r.statusCode === 200 && CARD_KEYS.every(k => J(after[k]) === J(CARD[k])) && !has(r.body, 'kept'), `${show(r)} ${J(after)}`);
+    assert(`${d}: ${sales} saves an older tab's full copy unchanged: 200, the card as stored, every hidden key it sent named kept, with the line for them`,
+      r.statusCode === 200 && CARD_KEYS.every(k => J(after[k]) === J(CARD[k])) && J(r.body.kept) === J(sentHidden)
+      && CARD_KEYS.every(k => r.body.kept.includes(k)) && r.body.detail === salesKeptDetail(sentHidden), `${show(r)} ${J(after)}`);
+    const unchangedAnswer = J(r.body);
     // ... and with its PM, notes and crew changed, or blanked: kept as stored, named.
     r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, full, { pm: 'Someone Else', notes: '', assigned_employees: [], dailyRows: [] }), costFree: true }, U[sales]);
     after = await stored(key);
     assert(`${d}: ${sales}, a full copy with the PM, notes and crew changed: 200, each kept as stored`,
       r.statusCode === 200 && CARD_KEYS.every(k => J(after[k]) === J(CARD[k])), `${show(r)} ${J(after)}`);
-    assert(`${d}:   the answer names them, with the card's line`, r.body && J(r.body.kept) === J(['pm', 'assigned_employees', 'notes'])
-      && r.body.detail === SALES_KEPT_CARD_DETAIL, show(r));
+    assert(`${d}:   the answer the same as the unchanged copy's: a change is not told from the job's own value`, J(r.body) === unchangedAnswer
+      && r.body.kept.includes('pm') && r.body.kept.includes('notes') && r.body.kept.includes('assigned_employees'), `${show(r)} vs ${unchangedAnswer}`);
     // ... and with the card left out altogether (a copy that never had it).
     const bare = Object.fromEntries(Object.entries(full).filter(([k]) => !CARD_KEYS.includes(k)));
     r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, bare, { dailyRows: [] }), costFree: true }, U[sales]);

@@ -164,8 +164,8 @@ const show = r => `${r.statusCode} ${J(r.body)}`;
 async function testBackfill() {
   console.log('\n[the entries already stored: neon-schema.sql\'s backfill, as the build runs it]');
   const n = backfillStatements().length;
-  assert('the schema has the backfill (a backup table and the update)', n === 2, n);
-  if (n !== 2) return;
+  assert('the schema has the backfill (a backup table, the update, and the step back for an entry no longer an operator\'s)', n === 3, n);
+  if (n !== 3) return;
 
   // Named rows, as the screenshot's job holds them.
   const named = [

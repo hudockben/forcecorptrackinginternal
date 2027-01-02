@@ -3134,7 +3134,7 @@
             <th>Type</th>
             <th>Division</th>
             <th>Job</th>
-            <th class="th-wrap" title="Prevailing wage on the job tied to the entry — Yes or No — unless the day was a haul, in which case it says so instead, because that is what decides the pay: Haul (every work hour in the truck, at a $0 labour rate; a prevailing job loses its premium — he never worked the covered site) · Partial haul (some of it in the truck, the rest worked on the site) · On site haul (hauled inside the fence — the labour is still the truck's, but a prevailing job keeps its premium)">Prevailing Wage</th>
+            <th class="th-wrap" title="Prevailing wage on the job tied to the entry — Yes or No — or, on a day split across jobs, on the jobs its hours went to: Yes, No, or Part when only some went to a prevailing-wage job. A haul day says so instead, because that is what decides the pay: Haul (every work hour in the truck, at a $0 labour rate; a prevailing job loses its premium — he never worked the covered site) · Partial haul (some of it in the truck, the rest worked on the site) · On site haul (hauled inside the fence — the labour is still the truck's, but a prevailing job keeps its premium)">Prevailing Wage</th>
             <th class="th-wrap">Lunch Break</th>
             <th class="th-wrap" title="The timesheet question, asked as the crew reads it: &quot;Operated equipment or drove pickup truck?&quot; A pickup is not a machine to a man who runs a dozer, so it is named in the question itself — and a named pickup is booked to the travel line, not to the job.">Operated Equipment or Drove Pickup</th>
             <th>Time</th>
@@ -3184,7 +3184,7 @@
             <tr>
               <th style="width:40px">#</th>
               <th style="width:210px"
-                  title="Where this row's COST goes. Blank posts it against the job on the timesheet, which is almost always right. Pick a division here when the driver filed the day under the wrong one — the hours and his pay are unchanged either way.">Send to</th>
+                  title="Where this row's COST goes. Blank posts it against the job on the timesheet, which is almost always right. Pick a division here when the driver filed the day under the wrong one. The hours are unchanged either way, but prevailing wage follows the job each row goes to: work sent to a prevailing-wage job pays the prevailing rate, and work sent to a standard job does not.">Send to</th>
               <th>Cost Code</th>
               <th>Sub Code</th>
               <th style="width:90px">Sub Qty</th>
@@ -3423,8 +3423,16 @@
         .replace(/>/g,  '&gt;');
     }
 
+    // X-FCT-Payroll-Rev is this page's build, named on every request it
+    // makes. The server keeps the time list from a Payroll tab of an older
+    // build (api/lib/page-rev.js MIN_PAYROLL_REV), which would show and export
+    // the hours by rules since changed, and tells it to reload. Build 1: a day
+    // payroll split across jobs reads its prevailing hours by the job each
+    // part went to. Raised with MIN_PAYROLL_REV. Written here and not in a
+    // const beside it: init() runs before the rest of this script, and its
+    // first requests would find such a const not yet set.
     function authHeaders(json) {
-      const h = { Authorization: `Bearer ${token}` };
+      const h = { Authorization: `Bearer ${token}`, 'X-FCT-Payroll-Rev': '1' };
       if (json) h['Content-Type'] = 'application/json';
       return h;
     }
@@ -4438,12 +4446,10 @@
             // Mirrors payrollMetrics in api/lib/payroll-metrics.js — the two
             // must agree, because Mathis's payroll digest reads the same
             // fortnight from that module and this page is where payroll checks it.
-            const haulWork = offSiteHaulWork(e, work);
-            if (e.prevailing_wage === true) {
-              acc.pwHours += work - haulWork; acc.stdHours += haulWork + travel;
-            } else {
-              acc.stdHours += h;
-            }
+            // A day split across jobs reads each part by its own job — see
+            // prevailingWorkHours.
+            const pw = prevailingWorkHours(e, work);
+            acc.pwHours += pw; acc.stdHours += h - pw;
             // Separately from the rate: how much of the day he was driving
             // rather than labouring. An on-site haul counts here and does not
             // count above, because it is still the truck's time even though it
@@ -4827,11 +4833,11 @@
           const toSite = isOff ? null : (e.travel_to_site_hours != null ? Number(e.travel_to_site_hours) : null);
           const toShop = isOff ? null : (e.travel_to_shop_hours != null ? Number(e.travel_to_shop_hours) : null);
           // Per entry, prevailing hours = the work hours when the tied job is
-          // prevailing wage, less whatever of them the truck bought. Travel is
-          // excluded — it isn't paid at the prevailing rate — which matches the
-          // aggregate column.
-          const pw     = (!isOff && e.prevailing_wage === true)
-            ? work - offSiteHaulWork(e, work) : 0;
+          // prevailing wage, less whatever of them the truck bought; on a day
+          // split across jobs, the hours sent to prevailing-wage jobs
+          // (prevailingWorkHours). Travel is excluded — it isn't paid at the
+          // prevailing rate — which matches the aggregate column.
+          const pw     = isOff ? 0 : prevailingWorkHours(e, work);
           // How much of THIS day sat past the fortieth hour of its week. Only
           // counted entries have one; a draft or a time-off day has none,
           // because neither is hours worked.
@@ -4953,7 +4959,7 @@
       { label: 'OT',             num: true, cls: 'th-ot',
         title: 'How much of this day fell past the fortieth hour of its Monday–Sunday week.' },
       { label: 'Prevailing Hrs', num: true, cls: 'th-pw',
-        title: 'Work hours on a prevailing-wage job. Travel is excluded — it is not paid at the prevailing rate.' },
+        title: 'Work hours paid at the prevailing rate: on a prevailing-wage job, or sent to one when payroll split the day. Travel is excluded — it is not paid at the prevailing rate.' },
       { label: 'Lunch' },
       // Spelled out here as it is everywhere else, and it costs no width: this
       // table's headings wrap (white-space: normal), so what sets a column is
@@ -5218,6 +5224,99 @@
       return `${div} :: ${id || lbl || '(unassigned)'}`;
     }
 
+    // The parts of a day payroll split across jobs that went to ANOTHER job,
+    // each with its share of the day's figures for the Projects report; none
+    // for a day nobody split, or one read by a page from before the server
+    // sent its parts; and null for parts that cannot be the day's (below).
+    //
+    // The server reads them off the cost rows the split posted (split_parts,
+    // api/lib/split-prevailing.js): the hours each job got, its travel, its
+    // time in the truck, and its prevailing work hours by that job's flag.
+    // `day` is the whole day as this report counts it, and `share` the part of
+    // each of its hours that fell past the fortieth (weeklyOvertime), so a
+    // part's overtime is its own hours at the day's share, as weeklyOvertime
+    // splits a day's prevailing and standard overtime. The day's own job keeps
+    // what is left, so the jobs still add up to the day exactly.
+    //
+    // Which of a part's hours were the drive is the day's answer, not the
+    // rows': the travel boxes on a timesheet are optional, and the split may
+    // book the drive to a part on a travel row (or with a travel code) on a day
+    // filed with none, or send the whole day as work. So a part's travel is
+    // never more than the day has: the rest of it is work. Nor is the parts'
+    // work more than the day's, less the prevailing hours its own job kept:
+    // the rest of it is travel, taken off work that was not prevailing. A
+    // part's hours and prevailing hours are the server's either way (which
+    // already counts a drive past the day's as work, prevailing on a
+    // prevailing-wage job).
+    //
+    // Parts with more hours or prevailing hours than the day has, or that
+    // leave its own job more prevailing hours than hours, are not the day's
+    // (a day changed after its split was posted): null, and the day is posted
+    // whole to its own job, which the report says.
+    function splitPartsOf(e, day, share) {
+      const list = e && e.split_pw_hours != null && Number.isFinite(Number(e.split_pw_hours)) && Array.isArray(e.split_parts)
+        ? e.split_parts.filter(x => x && typeof x === 'object') : [];
+      if (!list.length) return [];
+      const pos = x => { const n = Number(x); return Number.isFinite(n) && n > 0 ? n : 0; };
+      const s = Number.isFinite(share) ? Math.min(Math.max(share, 0), 1) : 0;
+      const dayWork  = day.workHours + day.truckHours;
+      const dayHours = day.travelHours + dayWork;
+      const parts = list.map(x => {
+        const hours  = pos(x.hours);
+        const pw     = Math.min(pos(x.pw), hours);
+        const travel = Math.min(pos(x.travel), hours - pw);
+        return { x, hours, pw, travel, work: hours - travel, stamped: pos(x.truck) };
+      });
+      const sum = k => parts.reduce((t, p) => t + p[k], 0);
+      // The server keeps each figure to the cent.
+      const eps = 0.005 * (parts.length + 1);
+      if (sum('hours') > dayHours + eps || sum('pw') > day.pwHours + eps) return null;
+      if (sum('pw') > day.pwHours) for (const p of parts) p.pw *= day.pwHours / sum('pw');
+      const ownPw = Math.max(0, day.pwHours - sum('pw'));
+      if (dayHours - sum('hours') < ownPw - eps) return null;
+      // The drive: never more than the day's.
+      const travel = sum('travel');
+      if (travel > day.travelHours) {
+        const f = travel > 0 ? day.travelHours / travel : 0;
+        for (const p of parts) { p.travel *= f; p.work = p.hours - p.travel; }
+      }
+      // The work: never more than the day's, less what its own job kept as
+      // prevailing. What is over is the drive, off the parts' other work.
+      const over = sum('work') - (dayWork - ownPw);
+      if (over > 0) {
+        const free = sum('work') - sum('pw');
+        const f = free > 0 ? Math.min(over / free, 1) : 0;
+        for (const p of parts) { const m = (p.work - p.pw) * f; p.work -= m; p.travel += m; }
+      }
+      for (const p of parts) p.truck = Math.min(p.stamped, p.work);
+      // The time in the truck is the day's answer (haulWorkHours); the parts'
+      // stamps say where it was. Where the two disagree, it is spread over the
+      // work hours instead, so no job is given more truck time than work.
+      const truck = sum('truck');
+      if (truck > day.truckHours + eps || day.truckHours - truck > dayWork - sum('work') + eps) {
+        const f = dayWork > 0.000001 ? Math.min(day.truckHours / dayWork, 1) : 0;
+        for (const p of parts) p.truck = p.work * f;
+      }
+      return parts.map(p => ({
+        division:  String(p.x.division || ''),
+        job_id:    String(p.x.job_id == null ? '' : p.x.job_id),
+        job_label: String(p.x.job_label || ''),
+        v: {
+          workHours:     p.work - p.truck,
+          truckHours:    p.truck,
+          travelHours:   p.travel,
+          totalHours:    p.hours,
+          pwHours:       p.pw,
+          stdHours:      p.hours - p.pw,
+          otHours:       p.hours * s,
+          otPwHours:     p.pw * s,
+          otStdHours:    (p.hours - p.pw) * s,
+          pendingHours:  e.status === 'submitted' ? p.hours : 0,
+          approvedHours: e.status === 'approved'  ? p.hours : 0,
+        },
+      }));
+    }
+
     // The figures a project row and an employee-on-a-project row both carry.
     // Written once: the two are added up by the same loop and printed by the
     // same columns, and a key on one and not the other is a silent zero.
@@ -5279,7 +5378,34 @@
       // Time off is counted only to be NAMED — with its pay, so the note can
       // say what was left out rather than only how many rows it was. The hours
       // are on the Hours Report; this tab is about jobs, and leave has none.
-      let offEntries = 0, offPaidHours = 0, countedEntries = 0;
+      let offEntries = 0, offPaidHours = 0, countedEntries = 0, splitDays = 0, wholeSplitDays = 0;
+
+      // A job's row, made the first time any hours are posted to it, and a
+      // worker's row under it.
+      const projectAt = (key, label, id, division) => {
+        if (!projects.has(key)) {
+          projects.set(key, Object.assign({
+            key,
+            // A day filed with no job at all still has hours somebody is owed.
+            // Give it a name rather than dropping it: a blank row in this
+            // table is a day of labour nobody can cost.
+            name:      String(label || id || '').trim() || 'Unassigned',
+            division:  division || '',
+            employees: new Map(),
+            days:      new Set(),
+            entries:   0,
+          }, blank()));
+        }
+        return projects.get(key);
+      };
+      const employeeAt = (p, username) => {
+        if (!p.employees.has(username)) {
+          p.employees.set(username, Object.assign({
+            username, days: new Set(), entries: 0,
+          }, blank()));
+        }
+        return p.employees.get(username);
+      };
 
       for (const r of base.rows) {
         // The overtime weeklyOvertime already attributed to each entry, keyed
@@ -5294,28 +5420,6 @@
           if (e.entry_type !== 'daily') continue;
           if (e.status !== 'submitted' && e.status !== 'approved') continue;
 
-          const key = projectKeyOf(e);
-          if (!projects.has(key)) {
-            projects.set(key, Object.assign({
-              key,
-              // A day filed with no job at all still has hours somebody is owed.
-              // Give it a name rather than dropping it: a blank row in this
-              // table is a day of labour nobody can cost.
-              name:      String(e.job_label || e.job_id || '').trim() || 'Unassigned',
-              division:  e.division || '',
-              employees: new Map(),
-              days:      new Set(),
-              entries:   0,
-            }, blank()));
-          }
-          const p = projects.get(key);
-          if (!p.employees.has(r.username)) {
-            p.employees.set(r.username, Object.assign({
-              username: r.username, days: new Set(), entries: 0,
-            }, blank()));
-          }
-          const emp = p.employees.get(r.username);
-
           const work   = Number(e.computed_hours || 0);
           const travel = Number(e.travel_hours   || 0);
           const total  = work + travel;
@@ -5325,7 +5429,7 @@
           // even though those hours keep their premium). See offSiteHaulWork
           // and haulWorkHours — they are different questions about one day.
           const haul = haulWorkHours(e, work);
-          const pw   = e.prevailing_wage === true ? work - offSiteHaulWork(e, work) : 0;
+          const pw   = prevailingWorkHours(e, work);
           const otRow = otByEntry.get(e);
           const v = {
             workHours:     work - haul,
@@ -5346,20 +5450,37 @@
             }, blank()));
           }
           const who = byEmployee.get(r.username);
+          add(who, v); who.entries++;
+          if (e.work_date) { who.days.add(e.work_date); allDays.add(e.work_date); }
 
-          add(p, v); add(emp, v); add(who, v);
-          p.entries++; emp.entries++; who.entries++;
-          who.jobs.add(key);
-          if (e.work_date) {
-            p.days.add(e.work_date); emp.days.add(e.work_date);
-            who.days.add(e.work_date); allDays.add(e.work_date);
-          }
+          // A day payroll split across jobs posts the hours it sent to another
+          // job to THAT job, with the prevailing hours they were paid, as the
+          // job cost tab charges them; the day's own job keeps the rest. Every
+          // other day is posted whole to its own job, as before, and so is a
+          // split day whose parts cannot be its own (counted, and said).
+          const fit   = splitPartsOf(e, v, otRow && total > 0.000001 ? otRow.otHours / total : 0);
+          const parts = fit || [];
+          if (fit === null) wholeSplitDays++;
+          const own = Object.assign({}, v);
+          for (const part of parts) for (const k of PROJ_NUM_KEYS) own[k] -= part.v[k];
+          if (parts.length) splitDays++;
+          // A day that sent every hour away leaves nothing on its own job.
+          const posts = (parts.length && own.totalHours < 0.005 ? []
+            : [{ p: projectAt(projectKeyOf(e), e.job_label, e.job_id, e.division), v: own }])
+            .concat(parts.map(part => ({ p: projectAt(projectKeyOf(part), part.job_label, part.job_id, part.division), v: part.v })));
 
           const wk = weekStartOf(e.work_date);
           const c  = crew.get(r.username);
-          if (c && wk) {
-            if (!c.byWeek.has(wk)) c.byWeek.set(wk, new Set());
-            c.byWeek.get(wk).add(p.name);
+          for (const { p, v: pv } of posts) {
+            const emp = employeeAt(p, r.username);
+            add(p, pv); add(emp, pv);
+            p.entries++; emp.entries++;
+            who.jobs.add(p.key);
+            if (e.work_date) { p.days.add(e.work_date); emp.days.add(e.work_date); }
+            if (c && wk) {
+              if (!c.byWeek.has(wk)) c.byWeek.set(wk, new Set());
+              c.byWeek.get(wk).add(p.name);
+            }
           }
           countedEntries++;
         }
@@ -5398,7 +5519,10 @@
       }).sort((a, b) => byOvertime(a, b) || a.username.localeCompare(b.username));
 
       const tot = Object.assign(blank(), { entries: 0, days: allDays.size, regHours: 0 });
-      for (const p of rows) { add(tot, p); tot.entries += p.entries; }
+      for (const p of rows) add(tot, p);
+      // One per timesheet entry: a day split across jobs is an entry on each
+      // job it went to, and still one entry.
+      tot.entries = countedEntries;
       tot.regHours = tot.totalHours - tot.otHours;
 
       // Only the men who actually worked a job in range. An employee whose
@@ -5443,6 +5567,10 @@
         offEntries,
         offPaidHours,
         countedEntries,
+        // Days payroll split across jobs, whose parts are posted to each job;
+        // and split days whose parts could not be, posted whole to their own.
+        splitDays,
+        wholeSplitDays,
         rangeFrom:   base.from,
         rangeTo:     base.to,
         scopeLine:   base.scopeLine,
@@ -6125,6 +6253,13 @@
         ? ` ${m.offEntries} time-off ${m.offEntries === 1 ? 'entry in range is' : 'entries in range are'} left out — paid leave belongs to no job, and it never counts toward the 40.${
             m.offPaidHours > 0.001 ? ` The ${m.offPaidHours.toFixed(2)} h of it that is approved is still owed, and is on the Hours Report.` : ''}`
         : '';
+      // A day payroll split across jobs is posted to each job it went to
+      // (splitPartsOf), so a job can show hours no timesheet was filed under.
+      const splitNote = (m.splitDays
+        ? ` ${m.splitDays} ${m.splitDays === 1 ? 'day was' : 'days were'} split across jobs by payroll: each job shows the hours sent to it, with the prevailing hours they were paid.`
+        : '') + (m.wholeSplitDays
+        ? ` ${m.wholeSplitDays} split ${m.wholeSplitDays === 1 ? 'day' : 'days'} could not be broken out by job and ${m.wholeSplitDays === 1 ? 'is' : 'are'} shown whole on the job ${m.wholeSplitDays === 1 ? 'it was' : 'they were'} filed on.`
+        : '');
 
       // The two halves of this tab, each able to leave on its own.
       //
@@ -6158,7 +6293,7 @@
             would not.
             <strong>Before OT</strong> is the same figure read forward: the hours that man can still work
             before overtime starts, across all his jobs. It repeats under every job he worked that week
-            and is never totalled.${escapeHtml(offNote)}
+            and is never totalled.${escapeHtml(offNote)}${escapeHtml(splitNote)}
           </p>
 
           <div class="proj-section-head">
@@ -7524,11 +7659,11 @@
           const leave  = timeOffPayHours(e);
           const paidTotal = isOff ? (e.status === 'approved' ? leave : null) : total;
           // Per entry, prevailing hours are the day's work hours when the tied
-          // job is prevailing wage, less the ones the truck bought — the same
-          // split the summary columns use. Travel is never prevailing-rate, so
-          // it drops into standard along with the hauled hours.
-          const pw  = isOff ? null
-            : ((e.prevailing_wage === true) ? work - offSiteHaulWork(e, work) : 0);
+          // job is prevailing wage, less the ones the truck bought, and on a day
+          // split across jobs the hours sent to prevailing-wage jobs — the same
+          // split the summary columns use (prevailingWorkHours). Travel is never
+          // prevailing-rate, so it drops into standard along with the hauled hours.
+          const pw  = isOff ? null : prevailingWorkHours(e, work);
           const std = isOff ? null : (total - pw);
           // And the same day split the other way: the hours in the truck, and
           // the labour left over. This is not the prevailing split — an on-site
@@ -10068,7 +10203,7 @@
       const where = mixed ? 'both on the site and to &amp; from it'
                   : t === 'on_site' ? 'on the site' : 'to &amp; from the site';
       const wage  = (t === 'off_site' && entry && entry.prevailing_wage === true)
-        ? ' The rows answered <strong>to &amp; from site</strong> pay at the <strong>standard</strong> rate even though the job is prevailing wage — the premium is for work on the covered site. Every other row was worked on it, and keeps the premium.'
+        ? ' The rows answered <strong>to &amp; from site</strong> pay at the <strong>standard</strong> rate even though the job is prevailing wage — the premium is for work on the covered site. Every other row was worked on it, and keeps the premium on any row that stays on a prevailing-wage job: prevailing wage follows the job each row goes to.'
         : '';
       // A day holding both answers is legitimate — he ran to the job and then
       // hauled inside the fence — and both figures the reports read are kept
@@ -10142,6 +10277,24 @@
       const h = Number(e.haul_hours);
       if (!Number.isFinite(h)) return work;
       return Math.min(Math.max(h, 0), work);
+    }
+
+    // How many of a day's WORK hours pay the prevailing rate.
+    //
+    // A day split across jobs (the split's Send to) is read by the job each
+    // part went to: the server works that out from the cost rows the split
+    // posted (split_pw_hours, api/lib/split-prevailing.js), so hours sent to a
+    // prevailing-wage job are prevailing and hours sent to a standard job are
+    // not, the same hours the job cost tab prices at those rates. Every other
+    // day is read by its own job, as before: its work hours on a prevailing-wage
+    // job, less the off-site haul. Travel is never prevailing either way.
+    //
+    // Mirrors prevailingWorkHours in api/lib/payroll-metrics.js. The two must
+    // agree.
+    function prevailingWorkHours(e, work) {
+      const s = e && e.split_pw_hours != null ? Number(e.split_pw_hours) : NaN;
+      if (Number.isFinite(s)) return Math.min(Math.max(s, 0), work);
+      return e && e.prevailing_wage === true ? work - offSiteHaulWork(e, work) : 0;
     }
 
     // How many of a day's WORK hours the man spent IN THE TRUCK — either haul,
@@ -10398,7 +10551,7 @@
           const total  = work + travel;
           // The same prevailing/standard split the columns beside these make,
           // so the two can never disagree.
-          const pw  = e.prevailing_wage === true ? work - offSiteHaulWork(e, work) : 0;
+          const pw  = prevailingWorkHours(e, work);
           const std = total - pw;
 
           const before = cum;
@@ -10467,15 +10620,37 @@
     //   On site haul  teal    hauled inside the fence — the labour is still the
     //                         truck's, but a prevailing job keeps its premium
     //   Yes           amber   prevailing-wage job, no hauling
+    //   Part          amber   split across jobs, some of its work sent to a
+    //                         prevailing-wage job and some not
     //   No            grey    standard-rate job, no hauling
     //   —             muted   prevailing wage doesn't apply, and no hauling
     function prevailingWageHtml(e) {
       const pw = e.prevailing_wage;
+      // A day split across jobs is answered by the jobs its hours went to
+      // (split_pw_hours, the figure prevailingWorkHours reads), not by the
+      // day's own job alone: Yes when all of its work went to prevailing-wage
+      // jobs, No when none did, and Part when some did.
+      const sp = e.split_pw_hours != null ? Number(e.split_pw_hours) : NaN;
+      const isSplit = e.entry_type !== 'time_off' && Number.isFinite(sp);
+      // Whether any of the day pays (or would pay, but for the haul) the
+      // prevailing rate: what the haul answers below say about the premium.
+      const pwSome = isSplit ? (sp > 0 || Number(e.split_pw_haul_hours) > 0) : pw;
       // The job's own answer — and what a haul day falls back to when the split
       // says the truck bought none of it. `note` carries that reason through,
       // so a day answered as a haul reading "Yes" doesn't look like a lost
       // answer to whoever filed it.
       const plain = (note = '') => {
+        if (isSplit) {
+          const dayWork = Math.max(0, Number(e.computed_hours || 0));
+          const pwH = Math.min(Math.max(sp, 0), dayWork);
+          if (pwH <= 0.005) {
+            return `<span class="pw-pill pw-no" title="Split across jobs: none of this day's work went to a prevailing-wage job, so it pays the standard rate${note}">No</span>`;
+          }
+          if (pwH >= dayWork - 0.005) {
+            return `<span class="pw-pill pw-yes" title="Split across jobs: all of this day's work went to prevailing-wage jobs and pays the prevailing rate${note}">Yes</span>`;
+          }
+          return `<span class="pw-pill pw-yes" title="Split across jobs: ${pwH.toFixed(2)} h of the work went to prevailing-wage jobs and pays the prevailing rate. The other ${(dayWork - pwH).toFixed(2)} h pays the standard rate${note}">Part</span>`;
+        }
         if (e.entry_type === 'time_off' || pw == null) {
           return `<span class="pw-na" title="Prevailing wage does not apply to this entry${note}">—</span>`;
         }
@@ -10492,9 +10667,9 @@
         // The $0 labour rate is the same on any job; the premium is the part
         // only a prevailing job has to lose, so only a prevailing job is told
         // about it.
-        const premiumOff = pw
-          ? ' The job is prevailing wage, but the driver never worked the covered site, so these hours pay at the standard rate.'
-          : '';
+        const premiumOff = !pwSome ? ''
+          : isSplit ? ' Hours sent to a prevailing-wage job still pay the standard rate here: the driver never worked the covered site.'
+          : ' The job is prevailing wage, but the driver never worked the covered site, so these hours pay at the standard rate.';
         // A day can be part haul and part site work — he drove there and then
         // got out and worked it — so the pill has to say WHICH, or an approver
         // reading "Haul" beside a day that is mostly prevailing has no way to
@@ -10508,7 +10683,7 @@
           return plain('. This day was answered as a haul, but the split found no hours in the truck — all of it was worked on the site');
         }
         if (haul < work - 0.001) {
-          return `<span class="pw-pill pw-part" title="${haul.toFixed(2)} h of this day was hauled to &amp; from the site and rides inside the truck's hourly cost at a $0 labour rate. The other ${(work - haul).toFixed(2)} h was worked on the site and the job pays him for it${pw ? ', at the prevailing rate' : ''}">Partial haul</span>`;
+          return `<span class="pw-pill pw-part" title="${haul.toFixed(2)} h of this day was hauled to &amp; from the site and rides inside the truck's hourly cost at a $0 labour rate. The other ${(work - haul).toFixed(2)} h was worked on the site and the job pays him for it${pwSome ? (isSplit ? ', at the prevailing rate where its job is prevailing wage' : ', at the prevailing rate') : ''}">Partial haul</span>`;
         }
         return `<span class="pw-pill pw-haul" title="Hauled to &amp; from the site — the whole day rides inside the truck's hourly cost at a $0 labour rate.${premiumOff}">Haul</span>`;
       }
@@ -10524,7 +10699,7 @@
         if (e.haul_hours != null && Number(e.haul_hours) <= 0) {
           return plain('. This day was answered as a haul on site, but the split found no hours in the truck');
         }
-        return `<span class="pw-pill pw-onsite" title="Hauled on the site — the labour rides inside the truck's hourly cost at a $0 labour rate.${pw ? ' The hours stay prevailing: he was on the covered site.' : ''}">On site haul</span>`;
+        return `<span class="pw-pill pw-onsite" title="Hauled on the site — the labour rides inside the truck's hourly cost at a $0 labour rate.${!pwSome ? '' : isSplit ? ' The hours on a prevailing-wage job stay prevailing: the driver was on the covered site.' : ' The hours stay prevailing: he was on the covered site.'}">On site haul</span>`;
       }
 
       return plain();

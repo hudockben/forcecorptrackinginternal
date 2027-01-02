@@ -387,8 +387,10 @@ const LEVEL3 = { turf: 'T_L3', paving: 'P_L3', kiewit: 'K_L3', mansio: 'K_L3' };
     walk(path.join(ROOT, 'api'));
     const rel = f => path.relative(ROOT, f).split(path.sep).join('/');
     const inserts = apiFiles.filter(f => /INSERT INTO daily_tracking/.test(fs.readFileSync(f, 'utf8'))).map(rel).sort();
-    assert('the table\'s other writers are payroll, Undo, tickets and inventory, and orders, as when this was written',
-      J(inserts) === J(['api/daily-rows.js', 'api/lib/daily-row-ops.js', 'api/lib/linked-entries.js', 'api/lib/po-sync.js', 'api/timesheet-entries.js']), inserts);
+    // api/lib/po-kept-rows.js puts back, as it was stored, a delivery's row an
+    // old tab deleted beside an order delete that was refused (as Undo does).
+    assert('the table\'s other writers are payroll, Undo, tickets and inventory, orders, and a kept order\'s rows put back, as when this was written',
+      J(inserts) === J(['api/daily-rows.js', 'api/lib/daily-row-ops.js', 'api/lib/linked-entries.js', 'api/lib/po-kept-rows.js', 'api/lib/po-sync.js', 'api/timesheet-entries.js']), inserts);
     const users = apiFiles.filter(f => /require\([^)]*qty-once/.test(fs.readFileSync(f, 'utf8'))).map(rel).sort();
     // The review list of days stored before the fix (qty-review.js) reads its
     // helpers (which row the form put first) and corrects nothing itself.

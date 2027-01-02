@@ -132,7 +132,6 @@ function startStub() {
       return file(res, js, 'text/javascript; charset=utf-8');
     }
     if (p === '/folder-upload.js') return S.noEngine ? file(res, null) : file(res, srcOr('folder-upload.js'), 'text/javascript; charset=utf-8');
-    if (p === '/mathis-neurons.js') return file(res, srcOr('mathis-neurons.js'), 'text/javascript; charset=utf-8');
     if (p === '/plan-upload.js') return file(res, srcOr('plan-upload.js'), 'text/javascript; charset=utf-8');
     res.writeHead(404); res.end();
   });
@@ -199,6 +198,8 @@ async function main(chromium) {
     }, o.token || 't');
     await p.goto(base + '/mathis.html');
     await p.waitForFunction(() => window.Mathis && window.Mathis.library && typeof window.Mathis.library.list === 'function', null, { timeout: 10000 });
+    // The Library is at the chats column's foot: behind the menu button under 900 px.
+    if (await p.isVisible('#openHistory')) { await p.click('#openHistory'); await p.waitForTimeout(250); }
     await p.click('#openLibrary');
     await p.waitForFunction(() => document.querySelectorAll('#libList > li').length > 0);
     return p;

@@ -132,7 +132,7 @@ async function main(chromium) {
     await p.goto(base + (o.page === 'old' ? '/old/mathis.html' : '/mathis.html'));
     await p.waitForFunction(() => window.Mathis && window.Mathis.library && typeof window.Mathis.library.list === 'function', null, { timeout: 8000 });
     if (o.drawer !== false) {
-      await p.click('#openLibrary');
+      await (async q => { if (!(await q.isVisible('#openLibrary')) && await q.isVisible('#openHistory')) { await q.click('#openHistory'); await q.waitForTimeout(250); } await q.click('#openLibrary'); })(p); // the Library: at the chats column's foot, behind the menu button under 900 px
       await p.waitForFunction(() => document.querySelectorAll('#libList > li').length > 0);
     }
     return p;
@@ -541,7 +541,7 @@ async function main(chromium) {
     // The page opened again: the choice above is back to its default.
     await p.reload();
     await p.waitForFunction(() => window.Mathis && window.Mathis.library && typeof window.Mathis.library.list === 'function');
-    await p.click('#openLibrary');
+    await (async q => { if (!(await q.isVisible('#openLibrary')) && await q.isVisible('#openHistory')) { await q.click('#openHistory'); await q.waitForTimeout(250); } await q.click('#openLibrary'); })(p); // the Library: at the chats column's foot, behind the menu button under 900 px
     await p.waitForFunction(() => document.querySelectorAll('#libList > li').length > 0);
     const half = [...S.sets.values()][0].id;
     ok('opened again, the choice above reads "Only me" (its default at the top)', await p.evaluate(() => { const t = document.getElementById('libTarget'); return t.options[t.selectedIndex].textContent === 'Only me'; }));
@@ -818,7 +818,7 @@ async function main(chromium) {
     try { p = await open({ page: 'old', drawer: false }); } catch (e) { p = null; }
     const has = p && await p.evaluate(() => Boolean(document.getElementById('libDrawer')));
     if (!has) { ok('(3bb7e5d is not in this clone: skipped)', true); if (p) await done(p); return; }
-    await p.click('#openLibrary');
+    await (async q => { if (!(await q.isVisible('#openLibrary')) && await q.isVisible('#openHistory')) { await q.click('#openHistory'); await q.waitForTimeout(250); } await q.click('#openLibrary'); })(p); // the Library: at the chats column's foot, behind the menu button under 900 px
     await p.waitForFunction(() => document.querySelectorAll('#libList > li').length > 0);
     // That page's own words (it predates the widget's): "PLANS".
     ok('plan-set rows read "PLANS · …" and offer no Download', (await text(p, row(403) + ' .lib-m')).startsWith('PLANS · ')

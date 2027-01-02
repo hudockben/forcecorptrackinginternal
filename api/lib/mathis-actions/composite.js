@@ -1151,7 +1151,8 @@ async function undo({ sql, authz, authorization }, row, { threadId, today, seq, 
   const rec = (row.card && row.card.record) || 'the order';
   const ok = policy.allowed(authz, inv, row.division);
   if (!ok.ok) {
-    return refuse(403, inv === 'po.delete' ? `Undo is not available at your level. Ask a level 3 user to delete ${rec}.` : ok.reason);
+    return refuse(403, policy.centralUndoNote(ok)
+      || (inv === 'po.delete' ? `Undo is not available at your level. Ask a level 3 user to delete ${rec}.` : ok.reason));
   }
   const items = await store.getItems(sql, row.id);
   const item = poItemOf(items);

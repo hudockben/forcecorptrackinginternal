@@ -150,7 +150,6 @@ function startServer() {
     if (p === '/mathis.html') return file(res, src('mathis.html'), 'text/html; charset=utf-8');
     if (p === '/mathis.js') return file(res, SERVE.oldWidget ? OLD_WIDGET : src('mathis.js'), 'text/javascript; charset=utf-8');
     if (p === '/folder-upload.js') return file(res, src('folder-upload.js'), 'text/javascript; charset=utf-8');
-    if (p === '/mathis-neurons.js') return file(res, src('mathis-neurons.js'), 'text/javascript; charset=utf-8');
     if (p === '/plan-upload.js') return file(res, src('plan-upload.js'), 'text/javascript; charset=utf-8');
     res.writeHead(404); res.end();
   });
@@ -279,7 +278,7 @@ function startServer() {
     }, token);
     await p.goto(base + '/mathis.html');
     await p.waitForFunction(() => window.Mathis && window.Mathis.library && typeof window.Mathis.library.list === 'function');
-    await p.click('#openLibrary');
+    await (async q => { if (!(await q.isVisible('#openLibrary')) && await q.isVisible('#openHistory')) { await q.click('#openHistory'); await q.waitForTimeout(250); } await q.click('#openLibrary'); })(p); // the Library: at the chats column's foot, behind the menu button under 900 px
     await p.waitForFunction(() => document.querySelectorAll('#libList > li').length > 0);
     return p;
   }
@@ -542,7 +541,7 @@ function startServer() {
       await p.waitForFunction(() => !document.body.classList.contains('library'));
       ok('"Attach to next question" from a result closes the drawer, the file attached', await p.evaluate(() => document.body.textContent.includes('Concrete spec')));
       const n1 = searches().length;
-      await p.click('#openLibrary');
+      await (async q => { if (!(await q.isVisible('#openLibrary')) && await q.isVisible('#openHistory')) { await q.click('#openHistory'); await q.waitForTimeout(250); } await q.click('#openLibrary'); })(p); // the Library: at the chats column's foot, behind the menu button under 900 px
       for (let i = 0; i < 200 && searches().length === n1; i++) await sleep(25);
       await p.waitForFunction(() => document.body.classList.contains('library') && document.getElementById('libList').getAttribute('aria-busy') === 'false' && document.querySelector('#libList > li.lib-sec'));
       await sleep(200);
@@ -694,7 +693,7 @@ function startServer() {
       try {
         await n.goto(base + '/mathis.html');
         await n.waitForFunction(() => window.Mathis && window.Mathis.library && typeof window.Mathis.library.search === 'function');
-        await n.click('#openLibrary');
+        await (async q => { if (!(await q.isVisible('#openLibrary')) && await q.isVisible('#openHistory')) { await q.click('#openHistory'); await q.waitForTimeout(250); } await q.click('#openLibrary'); })(n); // the Library: at the chats column's foot, behind the menu button under 900 px
         for (let i = 0; i < 200 && !GATE.held.length; i++) await sleep(25);
         await sleep(150);
         ok('while the first read of the library is out: no search box yet', GATE.held.length > 0 && !(await boxOut()), GATE.held.length);

@@ -159,6 +159,11 @@
       background: rgba(34,197,94,0.08);
       border-color: var(--green);
     }
+    /* Said in place of Manage System and Equipment when the login is no longer
+       an admin (adminStoodDown). */
+    .admin-gone-note { font-size: 0.72rem; color: #fbbf24; }
+    /* Manage System or Equipment while the server is asked (adminAsk). */
+    .add-user-btn[aria-busy="true"] { cursor: progress; opacity: 0.7; }
     /* A scheduled report that failed or was missed — see Auto Reports. */
     .add-user-btn.has-flag { position: relative; }
     .add-user-btn.has-flag::after {
@@ -1095,6 +1100,11 @@
     .dc-delete { display: block; font-size: 0.7rem; font-weight: 400; color: #fca5a5; margin-top: 0.15rem; }
     .dc-hidden .dc-table td { overflow-wrap: anywhere; }
     .dc-hidden .dc-table .num .dc-sub { white-space: normal; }
+    /* The third check: truck ticket leftovers, hidden from every page
+       (api/company/ticket-leftovers.js). Same answers: none, the lists, or
+       why it could not run. */
+    .dc-leftovers { margin-top: 0.9rem; }
+    .dc-leftovers .dc-table td { overflow-wrap: anywhere; }
     @media (max-width: 640px) {
       .dc-alert { padding-left: 1rem; padding-right: 1rem; }
       /* Each job or entry becomes a card: its lines labelled, the empty ones
@@ -1638,7 +1648,8 @@
         <span class="platform-badge" id="platformBadge" style="display:none">Platform Admin</span>
       </div>
       <a class="add-user-btn" id="eqRenameBtn" href="equipment-rename.html" style="display:none;text-decoration:none" title="Every machine's usage across the company, and renaming from the equipment register">Equipment</a>
-      <button class="add-user-btn" id="addUserBtn"        style="display:none" onclick="openUserModal()">+ Manage System</button>
+      <button class="add-user-btn" id="addUserBtn"        style="display:none" onclick="openUserModalChecked()">+ Manage System</button>
+      <span class="admin-gone-note" id="adminGoneNote" role="status" hidden>You are no longer an admin here.</span>
       <button class="sign-out-btn" onclick="signOut()">Sign Out</button>
     </div>
   </header>
@@ -1667,8 +1678,9 @@
       </div>
 
       <!-- Data Check: only when a check finds something — a job or entry that
-           came back after it was deleted, or a Paving or Kiewit job archived
-           where no page can show it. Review opens #mu-panel-datacheck. -->
+           came back after it was deleted, a Paving or Kiewit job archived
+           where no page can show it, or leftover truck tickets. Review opens
+           #mu-panel-datacheck. -->
       <div class="dc-alert" id="dcAlert" role="status" hidden>
         <span class="dc-alert-text" id="dcAlertText"></span>
         <button type="button" class="mu-tool-btn" id="muTabBtnDataCheck" onclick="switchUserSubTab('datacheck')">Review</button>
@@ -2417,7 +2429,9 @@
            always is, so it goes through the same checks.
            Below it, #dc-hidden: Paving and Kiewit jobs archived where no page
            can show them (api/company/hidden-archived-jobs.js), with its own
-           answer and its own error. Read only too. -->
+           answer and its own error. Read only too. Then #dc-leftovers: truck
+           ticket leftovers no page shows any more, and the copies kept of the
+           ones a save took away (api/company/ticket-leftovers.js). Read only. -->
       <div class="mu-panel" id="mu-panel-datacheck">
         <div class="mu-note" id="dc-intro"></div>
         <div class="dc-tools">
@@ -2428,6 +2442,7 @@
         <div id="dc-status" class="mu-status" role="status"></div>
         <div id="dc-body" class="dc-section"></div>
         <div id="dc-hidden" class="dc-section dc-hidden"></div>
+        <div id="dc-leftovers" class="dc-section dc-leftovers"></div>
       </div><!-- /#mu-panel-datacheck -->
 
       </div><!-- /.mu-body -->
@@ -2830,12 +2845,16 @@
         }
         const data = await res.json();
         if (res.ok && data.ok && data.user) {
+          // The role too: a login with no role map stood down from admin
+          // changes nothing else, and kept Manage System and Equipment.
           const before = JSON.stringify({
+            role:             user.role,
             divisionRoles:    user.divisionRoles,
             allowedDivisions: user.allowedDivisions,
             isPlatformAdmin:  user.isPlatformAdmin,
           });
           const after = JSON.stringify({
+            role:             data.user.role,
             divisionRoles:    data.user.divisionRoles,
             allowedDivisions: data.user.allowedDivisions,
             isPlatformAdmin:  data.user.isPlatformAdmin,
@@ -3134,6 +3153,95 @@
       window.addEventListener('hashchange', () => { if (location.hash === '#data-check') dcLinkOpen(); });
     }
 
+    // ── Still an admin? ─────────────────────────────────────────────────────
+    // Manage System and Equipment are drawn from the sign-in this page holds.
+    // A page left open since the login was stood down from admin still shows
+    // them, so each asks the server first, as the page does on load
+    // (/api/auth/verify): true or false; null when the server could not be
+    // asked, and then the cached sign-in stands, as elsewhere on this page.
+    // The server refuses everything behind both either way. A server that has
+    // not answered in ADMIN_ASK_MS counts as not asked.
+    const ADMIN_ASK_MS = 5000;
+    async function adminNow() {
+      const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = ctl ? setTimeout(() => ctl.abort(), ADMIN_ASK_MS) : null;
+      try {
+        const res = await fetch('/api/auth/verify', { headers: { Authorization: `Bearer ${token}` }, signal: ctl ? ctl.signal : undefined });
+        if (res.status === 401) {
+          localStorage.removeItem('fct_token');
+          localStorage.removeItem('fct_user');
+          localStorage.removeItem('fct_division');
+          window.location.replace('index.html');
+          return false;
+        }
+        const data = await res.json();
+        if (res.ok && data.ok && data.user) {
+          const still = data.user.role === 'admin' || data.user.isPlatformAdmin === true;
+          // What the server says now, kept for this page's next load and the
+          // other pages, as permRefresh keeps it.
+          if (!still) { try { localStorage.setItem('fct_user', JSON.stringify(Object.assign({}, user, data.user))); } catch {} }
+          return still;
+        }
+      } catch {
+        // Network or server error, or no answer in time: the cached sign-in
+        // stands.
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      return null;
+    }
+    // No longer an admin: both buttons go, and the page says why. No reload.
+    function adminStoodDown() {
+      for (const id of ['addUserBtn', 'eqRenameBtn']) {
+        const b = document.getElementById(id);
+        if (b) b.style.display = 'none';
+      }
+      const note = document.getElementById('adminGoneNote');
+      if (note) note.hidden = false;
+    }
+    let _adminAsking = false;
+    // adminNow, with the clicked button showing that it is waiting: busy at
+    // once (a second click does nothing), and "Checking…" once the wait is
+    // long enough to notice, so a quick answer does not flicker. Put back as
+    // it was when the server answers, or does not in time.
+    async function adminAsk(btn) {
+      _adminAsking = true;
+      const label = btn.textContent;
+      btn.setAttribute('aria-busy', 'true');
+      if (btn.tagName === 'BUTTON') btn.disabled = true;
+      btn.style.minWidth = btn.offsetWidth + 'px';
+      const slow = setTimeout(() => { btn.textContent = 'Checking…'; }, 300);
+      try {
+        return await adminNow();
+      } finally {
+        clearTimeout(slow);
+        btn.textContent = label;
+        btn.removeAttribute('aria-busy');
+        if (btn.tagName === 'BUTTON') btn.disabled = false;
+        btn.style.minWidth = '';
+        _adminAsking = false;
+      }
+    }
+    // Manage System's button: opened only if the server still says admin.
+    async function openUserModalChecked() {
+      if (_adminAsking) return;
+      if (await adminAsk(document.getElementById('addUserBtn')) === false) { adminStoodDown(); return; }
+      openUserModal();
+    }
+    // The Equipment link: followed only if the server still says admin. A
+    // link opened in a new tab (a modifier key, or not the main button) goes
+    // as before; the Equipment page and its server check for themselves.
+    document.getElementById('eqRenameBtn').addEventListener('click', e => {
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      if (_adminAsking) return;
+      const href = e.currentTarget.getAttribute('href');
+      adminAsk(e.currentTarget).then(still => {
+        if (still === false) adminStoodDown();
+        else window.location.href = href;
+      });
+    });
+
     // ── User modal ──────────────────────────────────────────────────────────
     const ROLE_SHORT = {
       admin:     'Admin',
@@ -3205,8 +3313,8 @@
       // anybody opens it.
       loadAutoReports({ quiet: true, flagsOnly: true });
       // And the data checks: the line above the tabs if anything that was
-      // deleted has come back, or a Paving or Kiewit job is archived where no
-      // page can show it.
+      // deleted has come back, a Paving or Kiewit job is archived where no
+      // page can show it, or truck ticket leftovers are hidden.
       dcLoad({ quiet: true });
     }
 
@@ -5680,6 +5788,13 @@
     // The second check's (api/company/hidden-archived-jobs.js), kept apart:
     let dcHidden      = null;   // its last answer
     let dcHiddenError = '';     // why it did not run, if it did not
+    // The third's (api/company/ticket-leftovers.js), kept apart too:
+    let dcLeft      = null;     // its last answer
+    let dcLeftError = '';       // why it did not run, if it did not
+    // The line above the tabs counts the leftovers still there, and the
+    // tickets a save set aside lately: the copies are kept for good, and an
+    // old one is no news.
+    const DC_LEFT_RECENT_DAYS = 30;
 
     function dcCounts(data) {
       const c = { jobs: 0, entries: 0, entryJobs: 0, unknown: 0 };
@@ -5781,7 +5896,20 @@
         dcUpdateAlert();
         dcRenderHidden();
       });
-      await Promise.all([back, hidden]);
+      const left = dcFetch('/api/company/ticket-leftovers').then(data => {
+        if (seq !== dcLoadSeq) return;
+        dcLeft      = data;
+        dcLeftError = '';
+        dcUpdateAlert();
+        dcRenderLeftovers();
+      }, err => {
+        if (seq !== dcLoadSeq) return;
+        dcLeft      = null;
+        dcLeftError = dcErrText(err);
+        dcUpdateAlert();
+        dcRenderLeftovers();
+      });
+      await Promise.all([back, hidden, left]);
     }
 
     function dcUpdateAlert() {
@@ -5790,11 +5918,13 @@
       if (!box || !txt) return;
       const c = dcCounts(dcData);
       const hidden = dcHiddenCount(dcHidden);
+      const left = dcLeftCounts(dcLeft);
       const onPanel = muActiveSubTab === 'datacheck';
       const found = c.jobs + c.entries > 0;
+      const leftFound = left.there + left.recent > 0;
       // Kept up while its panel is open, so the panel never loses its heading.
-      box.hidden = !(found || hidden || onPanel);
-      if (found || hidden) {
+      box.hidden = !(found || hidden || leftFound || onPanel);
+      if (found || hidden || leftFound) {
         let html = 'Data check:';
         if (found) {
           const what = [
@@ -5807,15 +5937,24 @@
           html += ` <strong>${dcPlural(hidden, 'Paving or Kiewit job')}</strong> ${hidden === 1 ? 'is' : 'are'} archived`
             + ` where no page can show or restore ${hidden === 1 ? 'it' : 'them'}.`;
         }
+        if (left.there) {
+          html += ` <strong>${dcPlural(left.there, 'leftover truck ticket')}</strong> ${left.there === 1 ? 'is' : 'are'} hidden`
+            + ` from the Trucking tab.`;
+        }
+        if (left.recent) {
+          html += ` <strong>${dcPlural(left.recent, 'truck ticket')}</strong> ${left.recent === 1 ? 'was' : 'were'} set aside`
+            + ` by a save in the last ${DC_LEFT_RECENT_DAYS} days (a copy is kept).`;
+        }
         txt.innerHTML = html;
       } else {
         txt.textContent = dcData ? 'Data check: nothing that was deleted has come back.' : 'Data check';
       }
     }
 
-    // Both sections, each from its own last answer.
+    // Every section, each from its own last answer.
     function dcRender() {
       dcRenderHidden();
+      dcRenderLeftovers();
       dcRenderBack();
     }
 
@@ -6111,6 +6250,131 @@
             </table></div>`;
         }
       });
+      box.innerHTML = html;
+    }
+
+    // ── Data Check: truck ticket leftovers ──────────────────────────────────
+    // A leftover is a ticket the server's second copy still holds that the
+    // division's ticket list does not: an old save that emptied the list, or
+    // a wipe, left it. No page shows one now and no save puts one back; a
+    // ticket save takes it away, keeping a copy of it whole
+    // (api/company/ticket-leftovers.js says more). Two lists per division:
+    // still there, and set aside by a save. Read only: nothing here changes
+    // anything. Every value shown came from a ticket someone typed, so every
+    // one goes through escHtml, attributes too.
+    // The line above the tabs counts the ones still there and those set aside
+    // lately (DC_LEFT_RECENT_DAYS).
+    function dcLeftCounts(data) {
+      const c = { there: 0, aside: 0, recent: 0, other: 0 };
+      const since = Date.now() - DC_LEFT_RECENT_DAYS * 24 * 3600 * 1000;
+      ((data && data.divisions) || []).forEach(d => {
+        c.there += Number(d && d.stillThere && d.stillThere.count) || 0;
+        c.aside += Number(d && d.setAside && d.setAside.count) || 0;
+        ((d && d.setAside && d.setAside.tickets) || []).forEach(t => {
+          const at = t && t.setAsideAt ? new Date(t.setAsideAt).getTime() : NaN;
+          if (t && t.reason === 'left-on-write' && !t.backOnList && at >= since) c.recent += 1;
+        });
+      });
+      ((data && data.otherDivisions) || []).forEach(o => { c.other += Number(o && o.count) || 0; });
+      return c;
+    }
+    const dcTicketJob = t => [t.jobName || t.jobId, t.jobNumber].filter(Boolean).join(' · ');
+    const dcTicketWho = t => [t.driver, t.truck].filter(Boolean).join(' · ');
+    function dcTicketQty(t) {
+      return [
+        t.loads !== '' && t.loads != null ? `${dcNum(t.loads)} loads` : '',
+        t.hours !== '' && t.hours != null ? `${dcNum(t.hours)} h` : '',
+      ].filter(Boolean).join(' · ');
+    }
+    function dcAsideWhy(t) {
+      if (t.reason === 'left-on-write') return 'Taken away by a ticket save';
+      if (t.reason === 'leftover') return 'Cleared from Data Check';
+      return t.reason ? `Set aside (${t.reason})` : 'Set aside';
+    }
+
+    function dcRenderLeftovers() {
+      const box = document.getElementById('dc-leftovers');
+      if (!box) return;
+      let html = '<div class="mu-group-label">Leftover truck tickets</div>';
+      if (!dcLeft) {
+        html += dcLeftError
+          ? `<div class="dc-answer err" id="dc-left-answer">Could not run: ${escHtml(dcWhyNot(dcLeftError))}</div>`
+          : '<div class="mu-note" id="dc-left-answer">Checking…</div>';
+        box.innerHTML = html;
+        return;
+      }
+      const divs = dcLeft.divisions || [];
+      const others = dcLeft.otherDivisions || [];
+      const when = dcWhen(dcLeft.checkedAt);
+      const where = escHtml(dcAndJoin(divs.map(d => d.label)));
+      const c = dcLeftCounts(dcLeft);
+      if (!divs.length) {
+        box.innerHTML = html + `<div class="dc-answer" id="dc-left-answer">Not checked: this login has none of Turf, Paving,
+          Kiewit Pinetree and Kiewit Mansio.</div>`;
+        return;
+      }
+      if (!c.there && !c.aside && !c.other) {
+        box.innerHTML = html + `<div class="dc-answer" id="dc-left-answer">${where}: none (checked ${escHtml(when)}).</div>`;
+        return;
+      }
+      html += `<div class="dc-answer" id="dc-left-answer">${escHtml(c.there ? dcPlural(c.there, 'leftover') : 'No leftovers')} still there,
+        ${escHtml(dcPlural(c.aside, 'copy', 'copies'))} kept of ones set aside, in ${where} (checked ${escHtml(when)}).</div>
+        <div class="mu-note">A leftover is a truck ticket still in the server’s spare copy after the division’s ticket list
+          no longer had it: an old save that emptied the list, or a wipe, left it there. Leftovers are hidden: the Trucking
+          tab, Mathis and the intercompany report do not count them, and no save can put one back. The next ticket save in
+          that division sets them aside and keeps a whole copy of each. Nothing here changes anything.</div>`;
+      const cap = Number(dcLeft.cap) || 0;
+      divs.forEach(d => {
+        const there = (d.stillThere && d.stillThere.tickets) || [], thereN = Number(d.stillThere && d.stillThere.count) || 0;
+        const aside = (d.setAside && d.setAside.tickets) || [], asideN = Number(d.setAside && d.setAside.count) || 0;
+        if (!thereN && !asideN) {
+          html += `<div class="mu-note">${escHtml(d.label)}: none.</div>`;
+          return;
+        }
+        if (thereN) {
+          const list = d.listCount === 0 ? 'The ticket list is empty' : `Beside a ticket list of ${dcPlural(Number(d.listCount) || 0, 'ticket')}`;
+          html += `<div class="mu-group-label">${escHtml(d.label)} · ${escHtml(dcPlural(thereN, 'leftover'))} still there</div>
+            <div class="mu-note">${escHtml(list)}${d.listSavedAt ? `, last saved ${escHtml(dcWhen(d.listSavedAt))}` : ''}.</div>`
+            + (d.stillThere.truncated ? `<div class="mu-note" style="color:#fbbf24">Only the first ${escHtml(dcNum(cap))} are listed; the count is for all of them.</div>` : '')
+            + `<div class="mu-table-wrap"><table class="user-table dc-table dc-left-there" data-division="${escHtml(d.division)}">
+              <colgroup><col style="width:12%"><col style="width:12%"><col style="width:24%"><col style="width:20%"><col style="width:12%"><col style="width:20%"></colgroup>
+              <thead><tr><th scope="col">TR #</th><th scope="col">Date</th><th scope="col">Job</th><th scope="col">Driver / truck</th>
+                <th scope="col">Loads / hours</th><th scope="col">Cost row and backup</th></tr></thead>
+              <tbody>${there.map(t => `<tr data-ticket="${escHtml(t.id)}">
+                  ${dcCell('TR #', escHtml(t.trNumber || '(no number)'), 'dc-first')}
+                  ${dcCell('Date', escHtml(dcDay(t.date)))}
+                  ${dcCell('Job', escHtml(dcTicketJob(t)))}
+                  ${dcCell('Driver / truck', escHtml(dcTicketWho(t)))}
+                  ${dcCell('Loads / hours', escHtml(dcTicketQty(t)))}
+                  ${dcCell('Cost row', escHtml(t.costRow ? 'Its cost row is still in Daily Tracking' : 'No cost row')
+                    + `<span class="dc-sub">${escHtml(t.heldAt ? `The backup of ${dcDate(t.heldAt)} still had it on the list` : 'No backup kept has it on the list')}</span>`)}
+                </tr>`).join('')}</tbody>
+            </table></div>`;
+        }
+        if (asideN) {
+          html += `<div class="mu-group-label">${escHtml(d.label)} · ${escHtml(dcPlural(asideN, 'copy', 'copies'))} kept of tickets set aside</div>`
+            + (d.setAside.truncated ? `<div class="mu-note" style="color:#fbbf24">Only the newest ${escHtml(dcNum(cap))} are listed; the count is for all of them.</div>` : '')
+            + `<div class="mu-table-wrap"><table class="user-table dc-table dc-left-aside" data-division="${escHtml(d.division)}">
+              <colgroup><col style="width:12%"><col style="width:12%"><col style="width:22%"><col style="width:18%"><col style="width:12%"><col style="width:24%"></colgroup>
+              <thead><tr><th scope="col">TR #</th><th scope="col">Date</th><th scope="col">Job</th><th scope="col">Driver / truck</th>
+                <th scope="col">Loads / hours</th><th scope="col">Set aside</th></tr></thead>
+              <tbody>${aside.map(t => `<tr data-ticket="${escHtml(t.id)}">
+                  ${dcCell('TR #', escHtml(t.trNumber || '(no number)'), 'dc-first')}
+                  ${dcCell('Date', escHtml(dcDay(t.date)))}
+                  ${dcCell('Job', escHtml(dcTicketJob(t)))}
+                  ${dcCell('Driver / truck', escHtml(dcTicketWho(t)))}
+                  ${dcCell('Loads / hours', escHtml(dcTicketQty(t)))}
+                  ${dcCell('Set aside', escHtml(dcWhen(t.setAsideAt))
+                    + `<span class="dc-sub">${escHtml(dcAsideWhy(t))}; copy kept${t.costRow ? '; its cost row is still in Daily Tracking' : ''}</span>`
+                    + (t.backOnList ? '<span class="dc-sub">It is back on the ticket list now</span>' : ''))}
+                </tr>`).join('')}</tbody>
+            </table></div>`;
+        }
+      });
+      if (others.length) {
+        html += `<div class="mu-note">Other divisions, counted only (no page shows them): ${others.map(o =>
+          escHtml(`${o.label} ${dcPlural(Number(o.count) || 0, 'ticket')}${o.onEmptyList ? ' on an empty list' : ' beside the list'}`)).join('; ')}.</div>`;
+      }
       box.innerHTML = html;
     }
 

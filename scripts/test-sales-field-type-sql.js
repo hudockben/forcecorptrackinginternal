@@ -31,6 +31,11 @@
  *                                              copy saved unchanged by a login
  *                                              moved to sales is told the card
  *                                              was kept; nothing is lost.)
+ *   The card's other few-valued boxes          (SF-009, owner's call of
+ *   by a sales save: contract type,            2026-12-29) the same: sent as
+ *   prevailing wage, site, each exclude box    the job's value, as a guess or
+ *                                              blank, one answer and one
+ *                                              stored record (testGuesses).
  *   PUT by level 2                             sets them, as before.
  *   PATCH by the sales level                   refused (403, "card"), nothing
  *                                              stored; level 2 merges them.
@@ -143,8 +148,9 @@ const H = {
   builder: require(path.join(ROOT, 'api/ai/report-builder.js')),
   send: require(path.join(ROOT, 'api/email/send-report.js')),
 };
-// The card's kept line, as the job pages show it.
-const { SALES_KEPT_CARD_DETAIL } = require(path.join(ROOT, 'api/lib/job-money-keep.js'));
+// The card's kept line, as the job pages show it, and which line a list of kept keys gets.
+const { SALES_KEPT_CARD_DETAIL, salesKeptDetail } = require(path.join(ROOT, 'api/lib/job-money-keep.js'));
+const { SALES_HIDDEN_JOB_KEYS } = require(path.join(ROOT, 'api/lib/money-redact.js'));
 const { requireAuth } = require(path.join(ROOT, 'api/lib/auth.js'));
 
 let passed = 0, failed = 0;
@@ -329,9 +335,12 @@ async function testSaves() {
     const l1copy = (await call(H.data, 'GET', { key }, undefined, U[l1])).body.value;
     r = await call(H.data, 'PUT', { key }, { value: l1copy, costFree: true }, U[who]);
     after = await stored(key);
-    assert(`${d}: a level 1 copy saved unchanged by ${who}: 200, both named kept with the card's line, both stored values stand`,
-      r.statusCode === 200 && named('field-type') && named('scope-of-work') && SALES_KEPT_CARD_DETAIL && r.body.detail === SALES_KEPT_CARD_DETAIL
-      && bothAsStored(after), `${show(r)} ${JSON.stringify(after)}`);
+    // Every hidden key the copy carries is named (SF-009: by what was sent,
+    // never by the stored value), with the line for what they are.
+    const sentHidden = SALES_HIDDEN_JOB_KEYS.filter(k => own(l1copy, k));
+    assert(`${d}: a level 1 copy saved unchanged by ${who}: 200, both named kept with every hidden key it carries and their line, both stored values stand`,
+      r.statusCode === 200 && named('field-type') && named('scope-of-work') && JSON.stringify(r.body.kept) === JSON.stringify(sentHidden)
+      && r.body.detail === salesKeptDetail(sentHidden) && bothAsStored(after), `${show(r)} ${JSON.stringify(after)}`);
     // A job with neither: a sales save does not give it one.
     const none = JOB(); delete none['field-type']; delete none['scope-of-work'];
     await put(key, none);
@@ -345,6 +354,50 @@ async function testSaves() {
     after = await stored(key);
     assert(`${d}: ${edit} changes both: stored`, r.statusCode === 200 && after['field-type'] === 'Gopher Polo' && after['scope-of-work'] === 'Comet Resurface',
       `${show(r)} ${JSON.stringify(after)}`);
+  }
+}
+
+// SF-009: the card's few-valued boxes, guessed one save at a time. Whatever
+// a sales save sends of one (the job's own value, another, blank), its
+// answer is the same and the record stored is the same, so a guess is never
+// told right or wrong. Before, a right guess was named nothing and a wrong
+// one named kept.
+const GUESSES = [
+  ['contract-type', 'Lump Sum', 'Unit Price'], ['contract_type', 'Lump Sum', 'Time and Material'],
+  ['prevailing_wage', true, false], ['site', 'North Lot', 'South Lot'],
+  ['exclude-from-executive', false, true], ['exclude_from_executive', false, true], ['exclude-from-scheduler', true, false],
+];
+const GUESS_JOB = () => Object.assign(JOB(), Object.fromEntries(GUESSES.map(([k, mine]) => [k, mine])));
+async function testGuesses() {
+  console.log('\n[SF-009: a sales save is answered the same whatever it sends for contract type, prevailing wage, site and the exclude boxes]');
+  await setup();
+  for (const { d, p, sales, edit } of DIVS) {
+    const key = p + 'project_' + JOB_ID;
+    const who = sales[0];
+    await put(key, GUESS_JOB());
+    // A copy read at level 2 (a tab opened then, its login moved down to
+    // sales since, or a save made by hand), and the sales level's own copy.
+    const full = (await call(H.data, 'GET', { key }, undefined, U[edit])).body.value;
+    const mine = (await call(H.data, 'GET', { key }, undefined, U[who])).body.value;
+    assert(`${d}: (setup) the level 2 copy carries every box; the sales copy none`, GUESSES.every(([k]) => own(full, k)) && !GUESSES.some(([k]) => own(mine, k)),
+      JSON.stringify({ full, mine }));
+    for (const [copyName, copy] of [['a level 2 copy', full], [`${who}'s own copy`, mine]]) {
+      for (const [box, right, wrong] of GUESSES) {
+        const answers = [], records = [];
+        for (const sent of [right, wrong, '']) {
+          await put(key, GUESS_JOB());
+          const r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, copy, { [box]: sent, 'end-date': '2027-06-20' }), costFree: true }, U[who]);
+          const after = await stored(key);
+          answers.push(r.statusCode + ' ' + JSON.stringify(r.body));
+          records.push(JSON.stringify(after));
+          assert(`${d}: ${copyName} by ${who}, ${box} sent ${sent === right ? 'as the job\'s own value' : sent === '' ? 'blank' : 'as a guess'}: 200, the box as stored, the end date taken`,
+            r.statusCode === 200 && JSON.stringify(after[box]) === JSON.stringify(right) && after['end-date'] === '2027-06-20', `${show(r)} ${JSON.stringify(after)}`);
+        }
+        assert(`${d}:   ${copyName}, ${box}: one answer for the job's own value, a guess and a blank (regression: a right guess was named nothing, a wrong one named kept)`,
+          new Set(answers).size === 1, answers);
+        assert(`${d}:   ${copyName}, ${box}: one stored record for all three`, new Set(records).size === 1, records);
+      }
+    }
   }
 }
 
@@ -624,7 +677,7 @@ async function testBelowLevel2() {
 }
 
 (async () => {
-  for (const part of [testReads, testSaves, testMerges, testPages, testReportsAndMathis, testBelowLevel2]) {
+  for (const part of [testReads, testSaves, testGuesses, testMerges, testPages, testReportsAndMathis, testBelowLevel2]) {
     try { await part(); }
     catch (err) { failed++; console.error(`  ✗ ${part.name} threw:`, err && err.stack || err); }
   }

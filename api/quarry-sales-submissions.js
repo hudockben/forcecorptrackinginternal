@@ -12,6 +12,10 @@
  *     changed since, it answers 409 { error: 'changed', entry } and writes
  *     nothing)
  *   POST   /api/quarry-sales-submissions?action=submit&id=N
+ *   POST   /api/quarry-sales-submissions?action=correct&id=N   (office only)
+ *     { set: { customer_id, customer_name, … } }     change a sale that is in
+ *                                                     Sales Tracking, there and
+ *                                                     on the submitter's list
  *   DELETE /api/quarry-sales-submissions?id=N         throw a draft away
  *                                                     (office: remove a sale)
  *
@@ -43,18 +47,27 @@
  * re-injected, so a price they typed is theirs for good. What a retry does
  * overwrite is a price an earlier unfinished submit of the same draft left
  * behind, which is the only way this row can already carry one.
+ *
+ * The rest of a submitted sale is the office's to correct too — the wrong
+ * customer picked at the scale is the ordinary case — but through
+ * ?action=correct here, never through the grid's own save. The grid saves its
+ * whole list, so a tab opened this morning would put the old customer back
+ * with its next keystroke anywhere; the guard goes on refusing those columns
+ * from it, and a correction changes only the fields it names, on the row as
+ * it is stored now. It writes the submission as well, so the scale house's own
+ * list never says something the office's grid does not.
  */
 
 const { neon } = require('@neondatabase/serverless');
 const { requireAuth, hasDivisionAccess } = require('./lib/auth');
-const { syncForKey } = require('./lib/sync-normalized');
+const { syncForKey, syncOneQuarrySale } = require('./lib/sync-normalized');
 const { PAYMENT_OPTIONS } = require('./lib/quarry-sales-options');
 const {
   QUARRY_SALES_BLOB, salesRowId, salesRowIdPrefix,
 } = require('./lib/quarry-sales-injected');
 // The sale goes into Sales Tracking through a compare-and-set and comes out by
 // one locked statement with its tombstone (lib/injected-stores.js).
-const { injectBlob, removeFromBlob, stampInjected, withWaitBudget } = require('./lib/injected-stores');
+const { injectBlob, removeFromBlob, stampInjected, stampChanged, withWaitBudget } = require('./lib/injected-stores');
 
 const VALID_STATUSES = ['draft', 'submitted'];
 
@@ -418,6 +431,65 @@ async function injectSalesRow(sql, companyCode, sub) {
   return row;
 }
 
+// What each answer on the form is called on its Sales Tracking row.
+const GRID_KEYS = {
+  work_date:   'date',
+  location_id: 'locationId', location_name: 'locationName',
+  employee_id: 'employeeId', employee_name: 'employeeName',
+  customer_id: 'customerId', customer_name: 'customerName',
+  product_id:  'productId',  product_name:  'productName',
+  tons: 'tons', payment: 'payment',
+};
+
+/**
+ * The fields an office correction names, held to the form's own rules (a real
+ * date, a weight one load can have, a payment the list offers). Only what was
+ * sent comes back, so a correction never touches a field nobody changed.
+ * Returns { set } or { error }.
+ *
+ * The price is not one of them: the grid saves it itself (SALES_TAB_FIELDS).
+ */
+function correctionOf(body) {
+  const sent = body && typeof body === 'object' ? body.set : null;
+  if (!sent || typeof sent !== 'object' || Array.isArray(sent)) return { error: 'Nothing to change.' };
+  const has = k => Object.prototype.hasOwnProperty.call(sent, k);
+  const { data, error } = normalizeBody(sent);
+  if (error) return { error };
+  const set = {};
+  for (const f of FIELDS) {
+    if (!GRID_KEYS[f.key] || !(has(f.key) || (f.pair && has(f.pair)))) continue;
+    set[f.key] = data[f.key];
+    if (f.pair) set[f.pair] = data[f.pair];
+  }
+  return Object.keys(set).length ? { set } : { error: 'Nothing to change.' };
+}
+
+/**
+ * Change a submitted sale's row in Sales Tracking: the fields in `set` (form
+ * keys), on the row as stored when the write lands, everything else — the
+ * office's price among it — left as it is. Returns the row, or null when the
+ * grid no longer holds the sale (nothing is written).
+ */
+async function correctSalesRow(sql, companyCode, submissionId, set) {
+  const prefix = salesRowIdPrefix(submissionId);
+  const isMine = r => r && typeof r === 'object' && String(r.id || '').startsWith(prefix);
+  const patch = {};
+  for (const [k, v] of Object.entries(set)) patch[GRID_KEYS[k]] = v;
+
+  const done = await injectBlob(sql, companyCode, QUARRY_SALES_BLOB, arr => (arr.some(isMine)
+    ? { value: arr.map(r => (isMine(r) ? stampChanged(Object.assign({}, r, patch)) : r)) }
+    : { write: false }));
+  const row = done.landed ? done.value.find(isMine) : null;
+  if (!row) return null;
+  // The one row, not the list: syncForKey rewrites a mirror row per sale ever
+  // made, which is a long time to wait on a changed customer. A failure here
+  // is logged and no more, as after the grid's own save — the correction is
+  // made, and the next save of the grid mirrors the whole list.
+  try { await syncOneQuarrySale(sql, companyCode, row); }
+  catch (err) { console.error('[quarry-sales] mirror of a corrected sale failed:', err.message); }
+  return row;
+}
+
 /**
  * Take a submission's sale back out of Sales Tracking. Returns how many rows
  * went.
@@ -575,10 +647,10 @@ const handleSales = async (req, res) => {
       }
       // Submitting posts the sale into Sales Tracking, where the office prices
       // it. Editing it here afterwards would silently rewrite a row they may
-      // already have invoiced, so the answer is no — and the office can delete
-      // the sale from the grid if it was wrong.
+      // already have invoiced, so the answer is no — and the office can correct
+      // the sale in the grid, or delete it from there, if it was wrong.
       if (existing.status !== 'draft') {
-        return res.status(409).json({ error: 'This sale has been submitted — ask the quarry office to remove it from Sales Tracking if it was wrong.' });
+        return res.status(409).json({ error: 'This sale has been submitted — ask the quarry office to correct it or remove it in Sales Tracking if it was wrong.' });
       }
       if (!canSubmit) return res.status(403).json({ error: 'Quarry Sales access is required' });
 
@@ -719,6 +791,59 @@ const handleSales = async (req, res) => {
       return res.json({ ok: true, entry: dbToEntry(updated) });
     }
 
+    // ── POST ?action=correct — the office changes a sale in the grid ──────
+    if (req.method === 'POST' && q.action === 'correct') {
+      const id = safeInt(q.id);
+      if (!id) return res.status(400).json({ error: 'id is required' });
+      if (!canOffice) {
+        return res.status(403).json({ error: 'This sale is in Sales Tracking — only the quarry office can change it.' });
+      }
+
+      const { set, error } = correctionOf(req.body);
+      if (error) return res.status(400).json({ error });
+      await resolveListNames(sql, companyCode, set);
+      // Submit let nothing blank into the grid, and a correction may not
+      // leave it blank there either.
+      const blank = FIELDS.find(f => Object.prototype.hasOwnProperty.call(set, f.key)
+        && (set[f.key] === null || String(set[f.key]).trim() === ''));
+      if (blank) return res.status(400).json({ error: `${blank.label} can't be left blank on a submitted sale.` });
+
+      // The grid first: it is the office's book, and the one write here that
+      // can be refused (somebody saving it for the whole wait) — which then
+      // leaves both sides as they were.
+      const row = await correctSalesRow(sql, companyCode, id, set);
+      if (!row) return res.status(404).json({ error: 'That sale is no longer in Sales Tracking — it may have been removed.' });
+
+      // Then the submission, so the scale house's list says the same. Only the
+      // fields named (NULL keeps a column), so two corrections made at once
+      // each keep the other's. None is left when the login that sent the sale
+      // has since been deleted: the grid's row stands on its own.
+      const v = k => (Object.prototype.hasOwnProperty.call(set, k) ? set[k] : null);
+      const [existing] = await sql`
+        SELECT * FROM quarry_sales_submissions WHERE id = ${id} AND company_code = ${companyCode}
+      `;
+      const amount = existing && v('tons') !== null ? amountFrom(v('tons'), existing.price_per_ton) : null;
+      const [updated] = existing ? await sql`
+        UPDATE quarry_sales_submissions SET
+          work_date     = COALESCE(${v('work_date')}::date, work_date),
+          location_id   = COALESCE(${v('location_id')}::text, location_id),
+          location_name = COALESCE(${v('location_name')}::text, location_name),
+          employee_id   = COALESCE(${v('employee_id')}::text, employee_id),
+          employee_name = COALESCE(${v('employee_name')}::text, employee_name),
+          customer_id   = COALESCE(${v('customer_id')}::text, customer_id),
+          customer_name = COALESCE(${v('customer_name')}::text, customer_name),
+          product_id    = COALESCE(${v('product_id')}::text, product_id),
+          product_name  = COALESCE(${v('product_name')}::text, product_name),
+          tons          = COALESCE(${v('tons')}::numeric, tons),
+          payment       = COALESCE(${v('payment')}::text, payment),
+          amount_charged = COALESCE(${amount}::numeric, amount_charged),
+          updated_at    = NOW()
+        WHERE id = ${id} AND company_code = ${companyCode}
+        RETURNING *
+      ` : [];
+      return res.json({ ok: true, entry: updated ? dbToEntry(updated) : null });
+    }
+
     // ── DELETE ────────────────────────────────────────────────────────────
     // A draft is the submitter's to throw away. A submitted sale is a row in
     // the office's grid, so removing it is the office's call — and it takes
@@ -769,5 +894,5 @@ module.exports._test = {
   FIELDS, MAX_TONS, MAX_PRICE, VALID_STATUSES,
   safeDate, safeInt, safeStr, parseTons, parsePrice, amountFrom, priced,
   normalizeBody, missingFields,
-  dbToEntry, resolveListNames, injectSalesRow, removeSalesRow,
+  dbToEntry, resolveListNames, injectSalesRow, removeSalesRow, correctionOf, correctSalesRow,
 };

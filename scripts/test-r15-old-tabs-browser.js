@@ -19,8 +19,11 @@
  *
  * Checked (trucking rates kept on the server, api/trucking.js):
  *   - build 3, sales: a new entry, a truck type and a job picked, the hours
- *     typed: the entry and its Daily Tracking row carry the list's rate, the
- *     hours as typed (as before: the page itself fills the rate);
+ *     typed: not added (SFX-6: sales may not add a ticket, and its whole
+ *     list's save adds none), each save logged 'not-added', the other
+ *     entries as they were. Known limit: the cost row build 3 posts
+ *     itself when a job is picked stays, a plain Daily Tracking row that
+ *     no stored ticket links;
  *   - build 3, sales, the equipment list re-priced since the tab loaded: a
  *     truck type picked stores the list's rate now, not the tab's old copy;
  *   - build 2, sales, 999 typed into a Rate: the stored rate stays, the
@@ -257,6 +260,7 @@ const q = (t, v = []) => pool.query(t, v).then(r => r.rows);
 const PEOPLE = { sales: { turf: 'sales' }, l2: { turf: 'level2' }, l1: { turf: 'level1' }, l3: { turf: 'level3' }, pl2: { paving: 'level2' } };
 const U = {};
 async function teardown() {
+  for (const t of ['record_tombstone_rejects', 'record_tombstones', 'trucking_entries_cleared']) await q(`DELETE FROM ${t} WHERE company_code = $1`, [CO]);
   await q('DELETE FROM daily_tracking WHERE company_code = $1', [CO]);
   await q('DELETE FROM trucking_entries WHERE company_code = $1', [CO]);
   await q('DELETE FROM procurement_items WHERE company_code = $1', [CO]);
@@ -510,6 +514,8 @@ const type = async (page, id, field, value) => {
     await seed();
     let tab = await openTab(3, 'sales');
     assert('(control) the tab draws no Rate for sales', await tab.page.evaluate(() => !document.querySelector('#trucking-root input[data-tr-field="rate"]')));
+    const rowIds = async () => (await q('SELECT row_id FROM daily_tracking WHERE company_code = $1', [CO])).map(r => r.row_id);
+    const rows0 = await rowIds();
     const newId = await tab.page.evaluate(() => { addTR(); return truckingEntries[truckingEntries.length - 1].id; });
     await quiet(tab.log);
     await pick(tab.page, newId, 'truck_type', 'Tri-Axle 12');
@@ -519,9 +525,16 @@ const type = async (page, id, field, value) => {
     await type(tab.page, newId, 'hours', '6');
     await quiet(tab.log);
     let e = await entry(newId);
-    assert('the entry: Tri-Axle 12 at the list\'s 95, the job, 6 hours', e.truck_type === 'Tri-Axle 12' && e.rate === '95' && e.project_id === JOB && e.hours === '6', JSON.stringify(e));
-    let row = e.tr_row_id ? await rowOf(e.tr_row_id) : null;
-    assert('its Daily Tracking row: Tri-Axle 12 at 95, 6 hours', row && row.equipment === 'Tri-Axle 12' && row.rate === 95 && row.hours === 6, JSON.stringify(row));
+    assert('the new entry is not stored: sales may not add a ticket, and its whole list\'s save adds none (SFX-6)', !e.id, JSON.stringify(e));
+    const notAdded = await q(`SELECT answer FROM record_tombstone_rejects WHERE company_code = $1 AND record_id = $2`, [CO, newId]);
+    assert('  its saves logged as not added', notAdded.length > 0 && notAdded.every(r => r.answer === 'not-added'), JSON.stringify(notAdded));
+    // Build 3 posts the ticket's cost row itself (drPost) when a job is picked; the server takes it as a plain row
+    // (daily rows are not SFX-6's: a known limit). No stored ticket links it.
+    const rowsNew = (await rowIds()).filter(id => !rows0.includes(id));
+    const linked = ((await getKey('fct_trucking:turf')) || []).filter(t => t && rowsNew.includes(String(t.tr_row_id)));
+    assert('  the cost row build 3 posted itself stays a plain Daily Tracking row, linked by no stored ticket (known limit)',
+      rowsNew.length === 1 && linked.length === 0, JSON.stringify({ rowsNew, linked: linked.map(t => t.id) }));
+    let row;
     assert('the entries it did not touch keep their rates', (await entry('t1')).rate === '100' && (await entry('t2')).rate === '88');
     assert('no save error shown, no page error', (await saveError(tab.page)) === '' && tab.errors.length === 0, (await saveError(tab.page)) + ' ' + tab.errors.join(' | '));
     await tab.ctx.close();

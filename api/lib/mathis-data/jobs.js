@@ -63,7 +63,12 @@ const divisionLabel = d => LABEL[d] || d;
 
 // The daily read's ceiling. A year of a busy division is well under it; a
 // question that would need more is asked again with a narrower window, which
-// the digest's loadCapped flag tells the model to do.
+// the digest's loadCapped flag tells the model to do. A question about one
+// job (or a few) reads only those jobs' entries (engine.js jobsWantedFor)
+// when every job name it asks for is on the job lists, so there the ceiling
+// counts those jobs' entries, not the company's. A name that is not on them
+// (misspelt, archived, unknown), even beside a listed one, reads every listed
+// job as before, and there the ceiling counts every listed job's entries.
 const DAILY_ROW_CAP = 25000;
 
 // Where each division keeps a job's Construction Schedule (the pages'
@@ -95,7 +100,29 @@ const deps = {
 
 const str = v => (v == null ? '' : String(v)).trim();
 
-/** Each allowed division's listed jobs, read once per query. */
+/**
+ * A division's job list as read for this question (R1): where the caller's
+ * context carries a memo (c.memo, a Map made for one request by the Mathis
+ * handler and never kept past it), the list is read from the database once
+ * per question and division, and each read after gets its own copy. Nothing
+ * Mathis does inside one question writes a job (a change tool only makes a
+ * card; a confirm is another request), so the copy is what a fresh read
+ * would return. A read that fails is not kept: the next one tries again.
+ */
+function readJobList(c, d, div) {
+  const memo = c && c.memo instanceof Map ? c.memo : null;
+  if (!memo) return Promise.resolve().then(() => div.read(c.sql, c.companyCode));
+  const key = `jobList|${c.companyCode}|${d}`;
+  let held = memo.get(key);
+  if (!held) {
+    held = Promise.resolve().then(() => div.read(c.sql, c.companyCode));
+    memo.set(key, held);
+    held.catch(() => { if (memo.get(key) === held) memo.delete(key); });
+  }
+  return held.then(list => (list == null ? list : structuredClone(list)));
+}
+
+/** Each allowed division's listed jobs, read once per query (and once per question, R1). */
 async function readJobLists(c, divisions) {
   const out = new Map();
   const unreadable = [];
@@ -103,7 +130,7 @@ async function readJobLists(c, divisions) {
     const div = deps.jobDivision(d);
     if (!div) return;
     try {
-      const list = (await div.read(c.sql, c.companyCode)) || [];
+      const list = (await readJobList(c, d, div)) || [];
       out.set(d, list.filter(p => p && typeof p === 'object' && p.id != null));
     } catch (err) {
       console.error(`[mathis-data] job list ${d} failed:`, err.message);
@@ -428,11 +455,15 @@ const jobs = {
     // Financials' job-close figures each need a read of their own, made only
     // when one of them is asked for.
     const asked = f => !Array.isArray(scope.fields) || scope.fields.includes(f);
-    for (const d of scope.divisions) {
+    // Each division's reads (R2): every division's are made at the same time
+    // (as buildExecutiveTiers builds its divisions), each division's in the
+    // same order as before. The rows, `unreadable` and `unreadFigures` are
+    // then put together in division order, whichever read ended first.
+    const readDivision = async d => {
       const projects = lists.get(d);
-      if (!projects) continue;
+      if (!projects) return null;
       const tier = scope.tiers.get(d);
-      let fin = null;
+      const got = { d, projects, tier, fin: null, failed: false, missing: [], close: { settings: null, ot: null, manHours: null } };
       // The financials are built only where a figure past the contract could
       // be given: the sales level reads none, and level 1 and 2 read only the
       // contract, which is on the job itself.
@@ -446,11 +477,11 @@ const jobs = {
         try {
           const csComplete = await deps.readCsComplete(c.sql, c.companyCode, CS_PREFIX.get(d) || null,
             projects.map(p => String(p.id)));
-          fin = await deps.buildFinancials(c.sql, c.companyCode, d, projects, null, { csComplete });
+          got.fin = await deps.buildFinancials(c.sql, c.companyCode, d, projects, null, { csComplete });
         } catch (err) {
           console.error(`[mathis-data] financials ${d} failed:`, err.message);
-          unreadable.push(d);
-          continue;
+          got.failed = true;
+          return got;
         }
       }
       // Financials' job-close figures, each its own read. One that fails
@@ -458,25 +489,38 @@ const jobs = {
       // named in `unreadFigures` — never a bonus worked from the defaults, or
       // no overtime, in its place. The jobs themselves are all here, so it
       // is not `unreadable`, which says rows are missing.
-      const close = { settings: null, ot: null, manHours: null };
+      const close = got.close;
       if (money && projects.length) {
         const ids = projects.map(p => String(p.id));
         const name = divisionLabel(d);
         const reads = [];
+        const slots = [];
         if (asked('bonus_amount')) {
+          const at = slots.push(null) - 1;
           reads.push(deps.readFinSettings(c, d).then(v => { close.settings = v; },
-            err => { console.error(`[mathis-data] bonus percentages ${d} failed:`, err.message); unreadFigures.push(`${name}'s bonus percentages`); }));
+            err => { console.error(`[mathis-data] bonus percentages ${d} failed:`, err.message); slots[at] = `${name}'s bonus percentages`; }));
         }
         if (asked('ot_hours')) {
+          const at = slots.push(null) - 1;
           reads.push(deps.readOvertime(c, d).then(v => { close.ot = v; },
-            err => { console.error(`[mathis-data] overtime ${d} failed:`, err.message); unreadFigures.push(`${name}'s overtime from payroll`); }));
+            err => { console.error(`[mathis-data] overtime ${d} failed:`, err.message); slots[at] = `${name}'s overtime from payroll`; }));
         }
         if (asked('man_hours')) {
+          const at = slots.push(null) - 1;
           reads.push(deps.readManHours(c, d, ids).then(v => { close.manHours = v; },
-            err => { console.error(`[mathis-data] man hours ${d} failed:`, err.message); unreadFigures.push(`${name}'s man hours`); }));
+            err => { console.error(`[mathis-data] man hours ${d} failed:`, err.message); slots[at] = `${name}'s man hours`; }));
         }
         await Promise.all(reads);
+        got.missing = slots.filter(Boolean);
       }
+      return got;
+    };
+    const read = await Promise.all(scope.divisions.map(readDivision));
+    for (const got of read) {
+      if (!got) continue;
+      const { d, projects, tier, fin, close } = got;
+      if (got.failed) { unreadable.push(d); continue; }
+      unreadFigures.push(...got.missing);
       const div = deps.jobDivision(d);
       const fins = fin ? jobFin.rowsFor(div, projects, fin, false) : null;
       projects.forEach((p, i) => {
@@ -1081,6 +1125,9 @@ const dailyEntries = {
   // production show these; what an entry cost is Cost Tracking's.
   tabs: ['mob-entry', 'schedule', 'cost'],
   dateField: 'date',
+  // A row's job and job number are its job's (load: names), so a filter on
+  // them narrows the read to the jobs it can match (engine.js jobsWantedFor).
+  jobFields: ['job', 'job_number'],
   fields: {
     date:        { type: 'date', label: 'Date' },
     division:    { type: 'text', label: 'Division' },
@@ -1122,8 +1169,8 @@ const dailyEntries = {
     'quantity is what was put in place on that entry, in the unit of the bid line with the same cost and sub code. Many entries (equipment, material, other crew members) carry no quantity; that is normal, not missing work.',
     'total_cost is what the entry adds to the job\'s Actual Cost: an imported total where one was keyed in, else labor hours × rate, plus equipment (an imported equipment total, else hours × its rate), plus material. Labor, equipment and material cost add up to total_cost only on entries with no imported total.',
     // Kiewit's 4-hour minimum, said only to those who see what an entry
-    // cost there, and naming only that division.
-    ...['kiewit', 'mansio'].map(d => ({ payIn: d, text: `${divisionLabel(d)} charges a machine at least 4 hours a day (the owner's rule): a machine's hours on all of its jobs that day are added up, and a day under 4 is topped up to 4 on one entry — the one with the most hours on the job that ran it most. That entry's equip_min_hours are the hours added, and its equip_cost and total_cost include them at its own rate; equip_hours stays the hours the machine ran. Truck tickets' rows, payroll hauls and payroll rows naming a Tri-Axle or Lowboy have no minimum.` })),
+    // cost there, naming only that division, and only on a read of it.
+    ...['kiewit', 'mansio'].map(d => ({ payIn: d, onlyIn: d, text: `${divisionLabel(d)} charges a machine at least 4 hours a day (the owner's rule): a machine's hours on all of its jobs that day are added up, and a day under 4 is topped up to 4 on one entry — the one with the most hours on the job that ran it most. That entry's equip_min_hours are the hours added, and its equip_cost and total_cost include them at its own rate; equip_hours stays the hours the machine ran. Pickups (their hours are the drive to the site and back), truck tickets' rows, payroll hauls and payroll rows naming a Tri-Axle or Lowboy have no minimum.` })),
     'Cost booked in a period is the sum of total_cost over entries dated in it. That is NOT projected profit or projected cost — those come from get_division_figures or the jobs dataset, which apply the page\'s projection.',
     'rate and every cost field (labor_cost, equip_cost, material_cost, total_cost) are level 3 and admin only: a pay rate and what a daily entry cost are not given below level 3 (the owner\'s decision for level 1 and 2). employee and job_class are given from level 1 up, as Daily Tracking shows them: who worked a job and how many hours is group_by employee (and job_class) with metric sum of labor_hours, never with a rate or a cost.',
   ],
@@ -1133,9 +1180,16 @@ const dailyEntries = {
     for (const [, list] of lists) {
       for (const p of list) names.set(String(p.id), { job: report.projName(p), job_number: report.projJob(p) || null });
     }
-    const ids = [...names.keys()];
     const divisions = scope.divisions.filter(d => lists.has(d));
     const jobNames = listedNames(lists);
+    // One-job reads (engine.js jobsWantedFor): a job whose own name and
+    // number fail the query's job filters has no row in the answer, so its
+    // id is left out of the read — and out of the row ceiling below, which
+    // a company's other jobs could otherwise fill before this job's older
+    // entries. The test is handed exactly what each of the job's rows
+    // carries (names, as the rows below take it).
+    const wanted = typeof scope.jobsWanted === 'function' ? scope.jobsWanted(jobNames) : null;
+    const ids = wanted ? [...names.keys()].filter(id => wanted(names.get(id))) : [...names.keys()];
     if (!ids.length || !divisions.length) return { rows: [], unreadable, jobNames, archivedJobs: archived };
 
     const from = scope.from || null;
@@ -1306,22 +1360,28 @@ const archivedJobs = {
     const unreadable = [];
     const names = [];
     const wantEntries = !scope.fields || scope.fields.includes('entries') || scope.fields.includes('cost');
-    for (const d of scope.divisions) {
+    // Every division's reads at the same time (R2); put together in division
+    // order, as before.
+    const read = await Promise.all(scope.divisions.map(async d => {
       let list;
       try { list = await deps.readArchived(c, d); }
       catch (err) {
         console.error(`[mathis-data] archived jobs ${d} failed:`, err.message);
-        unreadable.push(d);
-        continue;
+        return { d, failed: true };
       }
-      let entries = null;
+      let entries = null, entriesFailed = false;
       if (wantEntries && list.length) {
         try { entries = await deps.readArchivedEntries(c, d, list.map(p => String(p.id))); }
         catch (err) {
           console.error(`[mathis-data] archived jobs' entries ${d} failed:`, err.message);
-          unreadable.push(`${divisionLabel(d)}'s archived jobs' daily entries`);
+          entriesFailed = true;
         }
       }
+      return { d, list, entries, entriesFailed };
+    }));
+    for (const { d, failed, list, entries, entriesFailed } of read) {
+      if (failed) { unreadable.push(d); continue; }
+      if (entriesFailed) unreadable.push(`${divisionLabel(d)}'s archived jobs' daily entries`);
       for (const p of list) {
         const e = entries ? (entries.get(String(p.id)) || { entries: 0, cost: null }) : null;
         const job = report.projName(p);

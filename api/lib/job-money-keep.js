@@ -475,10 +475,10 @@ function keepCarriedRows(sent, stored) {
 // it: a tab opened as sales, its login moved up since, saves its own copy
 // again as it loads, and keeps it in the browser's storage. The marker is
 // never stored (withoutSalesMarker).
-// Where a sales login's save sent one of them other than as stored
-// (salesKeysChanged), the answer names it, and the job pages say so: a tab
-// opened at level 1 or 2, its login moved down to sales since, still offers
-// the job card, and a change made there is not stored.
+// Where a sales login's save sent one of them (salesKeysChanged), the answer
+// names it whatever its value, and the job pages say so: a tab opened at level
+// 1 or 2, its login moved down to sales since, still offers the job card, and
+// a change made there is not stored.
 // A job with no record is not made by the sales level, nor from such a copy
 // by anyone: refused 'insert-sales'. The copy holds the job without them,
 // and the server may still hold them in the division's old single job list
@@ -512,32 +512,39 @@ function keepSalesHidden(sent, stored) {
   return out;
 }
 
-// A job's Field Type and Scope of Work (F0) are named whatever their value,
-// wherever a copy other than the sales level's own sends them, and never where
-// that copy does: weighed against the stored one, the answer would tell a
-// sales login whether a value it guessed (it reads Manage Lists' Field Types
-// and Scope of Work) is the job's, one save a guess. The sales level's own
-// copy (readAsSales) is read without them since F0; one that still carries
-// them is from a tab opened before, which has no such box. A tab opened at
-// level 1 or 2 whose login is sales since sends them on every save, and is
-// told each time that the card was kept: true, and nothing is lost. (The
-// other keys are weighed as before: the owner's to change.)
+// Each of them is named whatever its value, by what was sent alone, never by
+// the stored one. Weighed against the stored one, the answer would tell a
+// sales login whether a value it guessed is the job's, one save a guess: a
+// job's Field Type and Scope of Work (it reads Manage Lists' Field Types and
+// Scope of Work), and the card's few-valued boxes, contract type, prevailing
+// wage, site and the exclude boxes (owner's call, 2026-12-29: a sales save is
+// answered the same whatever it sends of them). The answer and the record
+// stored are the same whatever the value.
+// Every one sent is named, whichever copy sent it, but the Field Type and
+// Scope of Work (KEPT_WHEN_SENT) on the sales level's own copy (readAsSales):
+//   - a copy other than the sales level's own: a tab opened at level 1 or 2
+//     whose login is sales since sends them on every save, and is told each
+//     time that they were kept: true, nothing is lost.
+//   - the sales level's own copy is read without them, so one it sends was
+//     put on it: the person's change put back on a copy read again after a
+//     Conflict (the job pages' re-apply, which shows the grey line from this
+//     answer and would otherwise drop the change without a word), or a save
+//     made by hand.
+//   - but the Field Type and Scope of Work on that copy are kept without a
+//     word, as since F0: the job pages tell the person theirs was not saved
+//     themselves (_JOB_KEPT_QUIET).
 const KEPT_WHEN_SENT = Object.freeze(['field-type', 'scope-of-work']);
 /**
- * The keys of SALES_HIDDEN_JOB_KEYS that `sent` carries other than as
- * `stored` holds them, in that list's order: what a sales save would have
- * changed of them, which keepSalesHidden keeps as stored. Blank, null and
- * left out count as the same. `sent` as keepBid gives it back: each year of
- * its split by year with its bid budget as stored, which a copy read below
- * level 3 holds none of. None where either is not a record. KEPT_WHEN_SENT's
- * keys by what was sent alone, never by the stored value.
+ * The keys of SALES_HIDDEN_JOB_KEYS that `sent` carries, in that list's
+ * order (of a copy read by the sales level, readAsSales, all but
+ * KEPT_WHEN_SENT's): what a sales save sent of them, which keepSalesHidden
+ * keeps as stored. By what was sent alone, never by the stored value. None
+ * where either is not a record.
  */
 function salesKeysChanged(sent, stored) {
   if (!isObj(sent) || !isObj(stored)) return [];
-  const norm = v => (v === undefined || v === null || v === '' ? null : v);
   const own = readAsSales(sent);
-  return SALES_HIDDEN_JOB_KEYS.filter(k => has(sent, k)
-    && (KEPT_WHEN_SENT.includes(k) ? !own : stable(norm(sent[k])) !== stable(norm(stored[k]))));
+  return SALES_HIDDEN_JOB_KEYS.filter(k => has(sent, k) && !(own && KEPT_WHEN_SENT.includes(k)));
 }
 
 // ── A bid line read by the sales level ──────────────────────────────────
@@ -667,17 +674,18 @@ function keepCostRows(sent, stored) {
 }
 
 // ── What the caller is told ─────────────────────────────────────────────
-// A sales save that sent a job's contract or invoices other than as stored
-// (salesKeysChanged): saved, the answer naming them (`kept`) with this line,
-// which the job pages show in the save banner.
+// A sales save that sent a job's contract or invoices (salesKeysChanged):
+// saved, the answer naming them (`kept`) with this line, which the job pages
+// show in the save banner. No reload asked of anyone: the stored values are
+// kept on the server.
 const SALES_KEPT_DETAIL = 'Your level in this division cannot change a job\'s contract or invoices, so they were kept as they were. '
-  + 'Your other changes were saved. Reload the page.';
+  + 'Your other changes were saved.';
 // The same of the job card's details (money-redact.js SALES_CARD_JOB_KEYS),
 // and of both.
 const SALES_KEPT_CARD_DETAIL = 'Your level in this division cannot change a job\'s card (its people, terms, crew and details), so it was kept as it was. '
-  + 'Your other changes were saved. Reload the page.';
+  + 'Your other changes were saved.';
 const SALES_KEPT_BOTH_DETAIL = 'Your level in this division cannot change a job\'s contract, invoices or card, so they were kept as they were. '
-  + 'Your other changes were saved. Reload the page.';
+  + 'Your other changes were saved.';
 /** The line for a sales save whose `kept` (salesKeysChanged) it names. */
 function salesKeptDetail(kept) {
   const card = (kept || []).filter(k => SALES_CARD_JOB_KEYS.includes(k)).length;

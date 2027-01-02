@@ -1148,7 +1148,7 @@
       if (!confirm(
         `Submit this sale for ${amount === null ? 'no charge' : money(amount)}?\n\n` +
         `${Number(val('f-tons'))} tons at ${priceText(val('f-price'))} / ton. ` +
-        'It goes straight into Quarry Sales Tracking, and only the quarry office can take it back out.'
+        'It goes straight into Quarry Sales Tracking, and only the quarry office can change it or take it back out.'
       )) return;
       if (!beginWrite()) return;
 

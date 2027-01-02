@@ -56,8 +56,9 @@
  * And on Paving, with the sales level (F5): a level 2 tab whose login is
  * moved down to sales changes the contract: taken (200), the contract kept
  * as stored, an information line, not a failure (also with a Conflict on
- * the way: no line that someone else changed it); a sales tab's create of a
- * job with no record: refused once ('insert-sales'), never sent again.
+ * the way: no line that someone else changed it; and so for a box of the job
+ * card, put back on the sales copy the Conflict read); a sales tab's create
+ * of a job with no record: refused once ('insert-sales'), never sent again.
  */
 let chromium;
 try { ({ chromium } = require('playwright')); }
@@ -134,8 +135,11 @@ const H = {
   rows:     require(path.join(ROOT, 'api/daily-rows.js')),
   projects: require(path.join(ROOT, 'api/projects.js')),
 };
-let SALES_KEPT_DETAIL = null;
-try { ({ SALES_KEPT_DETAIL } = require(path.join(ROOT, 'api/lib/job-money-keep.js'))); } catch { /* from before F5 */ }
+let SALES_KEPT_DETAIL = null, salesKeptDetail = null;
+try { ({ SALES_KEPT_DETAIL, salesKeptDetail } = require(path.join(ROOT, 'api/lib/job-money-keep.js'))); } catch { /* from before F5 */ }
+// The line for what a sales save's answer named kept (SF-009: every hidden
+// key its copy sent, whatever its value), as the server picks it.
+const keptLineFor = body => (salesKeptDetail && body && Array.isArray(body.kept) ? salesKeptDetail(body.kept) : SALES_KEPT_DETAIL);
 
 const server = http.createServer((req, res) => {
   const f = path.join(ROOT, decodeURIComponent(req.url.split('?')[0]));
@@ -1214,8 +1218,11 @@ async function runPage(browser) {
       ok('  the stored contract kept as it was', rec['contract-amount'] === '500000', rec['contract-amount']);
       const lines = await notices(L.page);
       const keptLine = lines.find(n => n.key === 'ua:kept');
-      ok(`  an information line, not a failure: "Union HS: ${SALES_KEPT_DETAIL}"`, Boolean(keptLine) && keptLine.text === 'Union HS: ' + SALES_KEPT_DETAIL
+      const want = keptLineFor(got[0] && got[0].body);
+      ok(`  an information line, not a failure: "Union HS: ${want}"`, Boolean(keptLine) && keptLine.text === 'Union HS: ' + want
         && keptLine.bg === 'rgb(51, 65, 85)' && lines.length === 1, J(lines));
+      ok('  the contract among what it names, and no line asks for a reload', got[0] && got[0].body && got[0].body.kept.includes('contract-amount')
+        && !/reload/i.test(keptLine ? keptLine.text : ''), J(got[0] && got[0].body));
       ok('  not parked, nothing waiting, no leave question', !(await parked(L.page, 'ua')) && await idle(L.page, 'ua')
         && await L.page.evaluate(() => !_jobUnsavedNames().length));
       await retryTick(L.page); await pollNow(L.page); await sleep(500);
@@ -1231,6 +1238,7 @@ async function runPage(browser) {
       const L = await openPage(browser, 'lead');
       const C = await openPage(browser, 'peer');
       USERS.lead.divisionRoles = { [PG.div]: 'sales' };
+      const s1 = L.ctl.resps.length;
       const hL = holdNext(L.ctl, 'PUT', JK('pc'));
       await setField(L.page, 'pc', 'contract-amount', '650000');
       await hL.came;
@@ -1242,8 +1250,42 @@ async function runPage(browser) {
       ok('a Conflict on the way: the contract kept as stored, the colleague\'s note stands', rec['contract-amount'] === '300000' && rec.notes === 'colleague note',
         J({ c: rec['contract-amount'], n: rec.notes }));
       const lines = await notices(L.page);
-      ok(`  the grey line "Penn Cambria: ${SALES_KEPT_DETAIL}", not a red one that someone else changed the contract (regression: before, it said so)`,
-        lines.length === 1 && lines[0].key === 'pc:kept' && lines[0].bg === 'rgb(51, 65, 85)' && lines[0].text === 'Penn Cambria: ' + SALES_KEPT_DETAIL, J(lines));
+      const landed = L.ctl.resps.slice(s1).filter(r => r.m === 'PUT' && r.key === JK('pc') && r.status === 200).pop();
+      const wantPc = keptLineFor(landed && landed.body);
+      ok(`  the grey line "Penn Cambria: ${wantPc}", not a red one that someone else changed the contract (regression: before, it said so)`,
+        lines.length === 1 && lines[0].key === 'pc:kept' && lines[0].bg === 'rgb(51, 65, 85)' && lines[0].text === 'Penn Cambria: ' + wantPc, J(lines));
+      ok('  nothing waiting, no leave question', !(await parked(L.page, 'pc')) && await idle(L.page, 'pc') && await L.page.evaluate(() => !_jobUnsavedNames().length));
+      ok('  no page errors', !L.errors.length && !C.errors.length, J([L.errors, C.errors]));
+      USERS.lead.divisionRoles = { [PG.div]: LEVELS.lead };
+      await L.ctx.close(); await C.ctx.close();
+    }
+    for (const field of ['pm', 'contract-type', 'site']) {
+      // The same with a box of the job card (a person, a few-valued box, a
+      // detail): the Conflict's read is the sales copy, which has no card;
+      // the change put back on it is kept as stored and the person told so.
+      await seed();
+      const was = (await getKey(JK('pc')))[field];
+      const L = await openPage(browser, 'lead');
+      const C = await openPage(browser, 'peer');
+      USERS.lead.divisionRoles = { [PG.div]: 'sales' };
+      const s1 = L.ctl.resps.length;
+      const hL = holdNext(L.ctl, 'PUT', JK('pc'));
+      await setField(L.page, 'pc', field, 'Sample Value ' + field);
+      await hL.came;
+      await setField(C.page, 'pc', 'notes', 'colleague note');
+      await settle(C.page, 'pc');
+      hL.go();
+      await settle(L.page, 'pc');
+      rec = await getKey(JK('pc'));
+      ok(`a Conflict on the way, the card's ${field} changed: kept as stored, the colleague's note stands`, J(rec[field]) === J(was) && rec.notes === 'colleague note',
+        J({ f: rec[field], n: rec.notes }));
+      const landed = L.ctl.resps.slice(s1).filter(r => r.m === 'PUT' && r.key === JK('pc') && r.status === 200).pop();
+      ok(`  the answer names the ${field} kept (regression: the sales copy's card change was dropped without a word)`,
+        Boolean(landed && landed.body && Array.isArray(landed.body.kept) && landed.body.kept.includes(field)), J(landed && landed.body));
+      const lines = await notices(L.page);
+      const wantCard = keptLineFor(landed && landed.body);
+      ok(`  the grey line "Penn Cambria: ${wantCard}"`, lines.length === 1 && lines[0].key === 'pc:kept' && lines[0].bg === 'rgb(51, 65, 85)'
+        && lines[0].text === 'Penn Cambria: ' + wantCard, J(lines));
       ok('  nothing waiting, no leave question', !(await parked(L.page, 'pc')) && await idle(L.page, 'pc') && await L.page.evaluate(() => !_jobUnsavedNames().length));
       ok('  no page errors', !L.errors.length && !C.errors.length, J([L.errors, C.errors]));
       USERS.lead.divisionRoles = { [PG.div]: LEVELS.lead };

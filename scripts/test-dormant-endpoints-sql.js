@@ -7,8 +7,9 @@
  * page's own users do (a real sign-in token, the real requireAuth reading the
  * users row, real SQL), and again as a level no page sends the request from.
  *
- *   /api/suppliers      no page calls it: company admins only, every method
- *   /api/cost-rows      no page calls it: company admins only, both methods
+ *   /api/suppliers      gone (SF-058): no page called it, so the file is
+ *   /api/cost-rows      removed and no route answers to either; their tables
+ *                       stay (neon-schema.sql), as the data in them does
  *   /api/scale-manual   no page calls it: company admins only, both methods
  *   /api/equipment      GET for every login (the Timesheet's picker, payroll's
  *                       split modal, coding.html's picker read names and
@@ -64,9 +65,8 @@ Module._load = function (request) {
 
 const ROOT = path.resolve(__dirname, '..');
 const jwt = require('jsonwebtoken');
+const fs = require('fs');
 const H = {
-  suppliers: require(path.join(ROOT, 'api/suppliers.js')),
-  costRows:  require(path.join(ROOT, 'api/cost-rows.js')),
   scale:     require(path.join(ROOT, 'api/scale-manual.js')),
   equipment: require(path.join(ROOT, 'api/equipment.js')),
   employees: require(path.join(ROOT, 'api/employees.js')),
@@ -160,76 +160,50 @@ async function setup() {
   }
 }
 
-// ── /api/suppliers ───────────────────────────────────────────────────────
-const SUPPLIERS = [['Acme Sod', 'Ann Acme', '814-555-0101'], ['Beta Stone', 'Bob Beta', '814-555-0102'], ['Gamma Pipe', 'Gil Gamma', '814-555-0103']];
-async function seedSuppliers() {
-  await q(`DELETE FROM suppliers WHERE company_code = $1`, [CO]);
-  for (const [i, [name, contact, phone]] of SUPPLIERS.entries()) {
-    await q(`INSERT INTO suppliers (company_code, name, contact_name, phone, sort_order) VALUES ($1, $2, $3, $4, $5)`, [CO, name, contact, phone, i]);
+// ── /api/suppliers and /api/cost-rows: gone (SF-058) ───────────────────
+// Vercel answers /api/<name> from api/<name>.js (or .ts, .mjs, .cjs), from
+// api/<name>/index.*, from a [param] file standing in for <name> at api/'s
+// top level, or from a rewrite or route in vercel.json. With none of these,
+// the route is a 404: what each check below asks of the tree.
+const J = v => JSON.stringify(v);
+const API = path.join(ROOT, 'api');
+const EXTS = ['.js', '.ts', '.mjs', '.cjs'];
+function routeFile(name) {
+  for (const e of EXTS) {
+    if (fs.existsSync(path.join(API, name + e))) return 'api/' + name + e;
+    if (fs.existsSync(path.join(API, name, 'index' + e))) return 'api/' + name + '/index' + e;
   }
+  const dyn = fs.readdirSync(API).find(f => /^\[[^\]]+\]\.(js|ts|mjs|cjs)$/.test(f));
+  return dyn ? 'api/' + dyn : null;
 }
-const snapSuppliers = () => q(`SELECT name, contact_name, phone, email, sort_order, active FROM suppliers WHERE company_code = $1 ORDER BY name`, [CO]);
-const supplierId = async name => ((await q(`SELECT id FROM suppliers WHERE company_code = $1 AND name = $2`, [CO, name]))[0] || {}).id;
-
-async function testSuppliers() {
-  console.log('\n/api/suppliers — no page calls it: company admins only');
-  for (const who of NOT_ADMIN) {
-    await seedSuppliers();
-    const before = await snapSuppliers();
-    const id = await supplierId('Beta Stone');
-    const rs = {
-      GET:    await call(H.suppliers, 'GET', {}, undefined, U[who]),
-      PUT:    await call(H.suppliers, 'PUT', {}, { suppliers: [{ name: 'Acme Sod', phone: '000' }] }, U[who]),
-      POST:   await call(H.suppliers, 'POST', {}, { name: 'Intruder Supply' }, U[who]),
-      DELETE: await call(H.suppliers, 'DELETE', { id: String(id) }, undefined, U[who]),
-    };
-    for (const [m, r] of Object.entries(rs)) assert(`${who}: ${m} is refused before the database (403)`, refused(r), show(r) + ` queries=${r.queries}`);
-    assert(`${who}: no supplier is listed to them`, !(rs.GET.body && rs.GET.body.suppliers), show(rs.GET));
-    assert(`${who}: and the suppliers are as they were`, same(await snapSuppliers(), before), JSON.stringify(await snapSuppliers()));
+function walk(dir, out = []) {
+  for (const f of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (f.name === 'node_modules' || f.name === '.git' || f.name.startsWith('.')) continue;
+    const full = path.join(dir, f.name);
+    if (f.isDirectory()) walk(full, out);
+    else if (/\.(html|js|mjs|cjs|json)$/.test(f.name)) out.push(full);
   }
-  for (const who of WRITERS) {
-    await seedSuppliers();
-    const d = await call(H.suppliers, 'DELETE', { id: String(await supplierId('Beta Stone')) }, undefined, U[who]);
-    assert(`${who}: DELETE is let through (200) and the supplier is gone`,
-      d.statusCode === 200 && !(await snapSuppliers()).some(s => s.name === 'Beta Stone'), show(d));
-    // GET, PUT and POST name columns the table has never had (state, address,
-    // website), so they end in a database error, as before this change; they
-    // are let through the check all the same.
-    for (const [m, body] of [['GET'], ['PUT', { suppliers: SUPPLIERS.map(([name]) => ({ name })) }], ['POST', { name: 'Delta Rock' }]]) {
-      const r = await call(H.suppliers, m, {}, body, U[who]);
-      assert(`${who}: ${m} is let through the check (not 401 or 403)`, r.statusCode !== 403 && r.statusCode !== 401 && r.queries > 1, show(r));
-    }
-  }
+  return out;
 }
-
-// ── /api/cost-rows ───────────────────────────────────────────────────────
-async function seedCostRows() {
-  await q(`DELETE FROM cost_items WHERE company_code = $1`, [CO]);
-  await q(`INSERT INTO cost_items (company_code, cost_code, sub_code, quantity, bid_item_cost, status, description)
-           VALUES ($1, 'Sod', 'Install', 1200, 4.75, 'Active', 'Bermuda'), ($1, 'Stone', 'Base', 300, 31.5, 'At Risk', 'Base course')`, [CO]);
-}
-const snapCostRows = () => q(`SELECT cost_code, sub_code, quantity::text, bid_item_cost::text, status, description FROM cost_items WHERE company_code = $1 ORDER BY cost_code`, [CO]);
-
-async function testCostRows() {
-  console.log('\n/api/cost-rows — no page calls it: company admins only');
-  for (const who of NOT_ADMIN) {
-    await seedCostRows();
-    const before = await snapCostRows();
-    const g = await call(H.costRows, 'GET', {}, undefined, U[who]);
-    const p = await call(H.costRows, 'PUT', {}, { costRows: [{ id: 9, cost_code: 'Sod', quantity: 1, bid_item_cost: 0 }] }, U[who]);
-    assert(`${who}: GET is refused before the database (403), no rows listed`, refused(g) && !g.body.costRows, show(g) + ` queries=${g.queries}`);
-    assert(`${who}: PUT is refused before the database (403)`, refused(p), show(p) + ` queries=${p.queries}`);
-    assert(`${who}: and every cost row is as it was`, same(await snapCostRows(), before), JSON.stringify(await snapCostRows()));
-  }
-  // Both methods name a column the table has never had (app_id), so they end
-  // in a database error, as before this change (the PUT after deleting every
-  // row of the company); they are let through the check all the same.
-  for (const who of WRITERS) {
-    await seedCostRows();
-    for (const [m, body] of [['GET'], ['PUT', { costRows: [{ id: 1001, cost_code: 'Sod', sub_code: 'Install', quantity: 1300, bid_item_cost: 4.8 }] }]]) {
-      const r = await call(H.costRows, m, {}, body, U[who]);
-      assert(`${who}: ${m} is let through the check (not 401 or 403)`, r.statusCode !== 403 && r.statusCode !== 401 && r.queries > 1, show(r));
-    }
+async function testGone() {
+  console.log('\n/api/suppliers and /api/cost-rows — gone: no file, no route, nothing calls them');
+  const vercel = JSON.parse(fs.readFileSync(path.join(ROOT, 'vercel.json'), 'utf8'));
+  const routing = JSON.stringify({ rewrites: vercel.rewrites || [], routes: vercel.routes || [], redirects: vercel.redirects || [], functions: vercel.functions || {} });
+  // Every page and every server file, this suite left out (it names both).
+  const self = path.resolve(__filename);
+  const files = walk(ROOT).filter(f => path.resolve(f) !== self && !f.includes(path.sep + 'scripts' + path.sep));
+  const pagesAndServer = files.filter(f => f.endsWith('.html') || f.startsWith(API + path.sep) || path.dirname(f) === ROOT);
+  for (const [name, table] of [['suppliers', 'suppliers'], ['cost-rows', 'cost_items']]) {
+    const f = routeFile(name);
+    assert(`/api/${name}: no file answers it, so the route is a 404 (regression: api/${name}.js was there)`, f === null, f);
+    assert(`/api/${name}: vercel.json neither rewrites nor routes it, nor gives it a function`, !routing.includes(name), routing.slice(0, 300));
+    const callers = pagesAndServer.filter(file => {
+      const src = fs.readFileSync(file, 'utf8');
+      return new RegExp(`['"\`/]api/${name}(?![\\w-])`).test(src.replace(/\/\*[\s\S]*?\*\/|(^|[^:])\/\/[^\n]*/g, '$1'));
+    }).map(file => path.relative(ROOT, file));
+    assert(`/api/${name}: no page or server file calls it, or requires it, outside a comment`, callers.length === 0, J(callers));
+    assert(`/api/${name}: (guard) its table stays (${table}), with the data in it`,
+      (await q(`SELECT to_regclass($1) AS t`, [table]))[0].t === table, table);
   }
 }
 
@@ -463,8 +437,7 @@ async function testSignedOut() {
 (async () => {
   try {
     await setup();
-    await testSuppliers();
-    await testCostRows();
+    await testGone();
     await testScaleManual();
     await testEquipment();
     await testEmployees();

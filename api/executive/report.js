@@ -8,7 +8,8 @@
 // Mansio — a division a row. The page (executive.html, executive-tiers.js)
 // runs the Home tab's own code on the jobs this sends: see buildExecutiveTiers.
 // Access: platform admins, or any user whose divisionRoles.executive
-// is not 'no_access' (gated by hasDivisionAccess below).
+// is not 'no_access', as the page lets in (gated by mapOnlyHeld below): an
+// older account with no role map is refused, whatever its division list.
 //
 // Each division is read from live SQL scoped to the caller's company_code,
 // and on its own: one that cannot be read is sent marked so, and the others
@@ -20,7 +21,7 @@
 // exports at the end).
 
 const { neon }                          = require('@neondatabase/serverless');
-const { requireAuth, hasDivisionAccess } = require('../lib/auth');
+const { requireAuth, mapOnlyHeld } = require('../lib/auth');
 const { zonedToUtc, DEFAULT_TZ }        = require('../lib/report-schedule-time');
 
 // ── Blob readers ─────────────────────────────────────────────────────
@@ -949,40 +950,15 @@ function biweeklyPayPeriod(today) {
 }
 
 // The prevailing-wage flag lives on the project blob, not the timesheet row, so
-// resolving it needs one app_data read per batch. Same rule and same key scheme
-// as attachPrevailingWage in api/timesheet-entries.js: only turf, paving,
-// kiewit and mansio keep projects there, and the other divisions have no prevailing-wage
-// concept at all.
+// resolving it needs an app_data read per batch. One rule for this and the
+// payroll list (api/timesheet-entries.js), in api/lib/split-prevailing.js: only
+// turf, paving, kiewit and mansio keep projects there, and the other divisions
+// have no prevailing-wage concept at all.
 //   true / false → read from the project blob (false when the blob is gone)
 //   null         → division has no such concept, or no job is attached
-const PW_PROJECT_PREFIX = {
-  turf:   'fct_project_',
-  paving: 'fct_paving_project_',
-  kiewit: 'fct_kiewit_project_',
-  mansio: 'fct_mansio_project_',
-};
-
-async function attachPrevailingWage(sql, companyCode, entries) {
-  const keyFor = e => {
-    const prefix = PW_PROJECT_PREFIX[e.division];
-    return prefix && e.job_id ? `${companyCode}:${prefix}${e.job_id}` : null;
-  };
-  const keys = [...new Set(entries.map(keyFor).filter(Boolean))];
-
-  const pwByKey = new Map();
-  if (keys.length) {
-    const rows = await sql`SELECT key, value FROM app_data WHERE key = ANY(${keys})`;
-    for (const r of rows) {
-      const blob = r.value;
-      pwByKey.set(r.key, !!(blob && typeof blob === 'object' && blob.prevailing_wage === true));
-    }
-  }
-  for (const e of entries) {
-    const key = keyFor(e);
-    e.prevailing_wage = key == null ? null : (pwByKey.has(key) ? pwByKey.get(key) : false);
-  }
-  return entries;
-}
+// A day payroll split across jobs also gets its prevailing hours by the job
+// each part went to (split_pw_hours), which payroll-metrics reads.
+const { attachPrevailingWage } = require('../lib/split-prevailing');
 
 function mockReport() {
   return {
@@ -1008,7 +984,7 @@ module.exports = async (req, res) => {
   const payload = await requireAuth(req, res);
   if (!payload) return;
 
-  if (!hasDivisionAccess(payload, 'executive')) {
+  if (!mapOnlyHeld(payload, 'executive')) {
     return res.status(403).json({ error: 'You do not have access to the Executive Division' });
   }
 

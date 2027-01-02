@@ -118,7 +118,6 @@ function startStub() {
       '<body style="margin:0;background:#0f1115;color:#e6e6e6;font-family:system-ui"><h1 style="padding:16px">Turf</h1></body></html>',
       'text/html; charset=utf-8');
     if (p === '/mathis.js') return file(res, src('mathis.js'), 'text/javascript; charset=utf-8');
-    if (p === '/mathis-neurons.js') return file(res, src('mathis-neurons.js'), 'text/javascript; charset=utf-8');
     if (p.startsWith('/_vercel/')) return file(res, '', 'text/javascript');
     if (p.startsWith('/api/data/')) {
       const k = p.slice(10);

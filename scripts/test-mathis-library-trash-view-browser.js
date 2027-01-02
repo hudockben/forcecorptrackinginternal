@@ -145,7 +145,6 @@ function startServer() {
     if (p === '/mathis.html') return file(res, src('mathis.html'), 'text/html; charset=utf-8');
     if (p === '/mathis.js') return file(res, SERVE.oldWidget ? OLD_WIDGET : WIDGET, 'text/javascript; charset=utf-8');
     if (p === '/folder-upload.js') return file(res, src('folder-upload.js'), 'text/javascript; charset=utf-8');
-    if (p === '/mathis-neurons.js') return file(res, src('mathis-neurons.js'), 'text/javascript; charset=utf-8');
     if (p === '/plan-upload.js') return file(res, src('plan-upload.js'), 'text/javascript; charset=utf-8');
     res.writeHead(404); res.end();
   });
@@ -303,7 +302,7 @@ function startServer() {
     }, { token: user.token, username: user.username });
     await p.goto(base + '/mathis.html');
     await p.waitForFunction(() => window.Mathis && window.Mathis.library && typeof window.Mathis.library.list === 'function');
-    await p.click('#openLibrary');
+    await (async q => { if (!(await q.isVisible('#openLibrary')) && await q.isVisible('#openHistory')) { await q.click('#openHistory'); await q.waitForTimeout(250); } await q.click('#openLibrary'); })(p); // the Library: at the chats column's foot, behind the menu button under 900 px
     await p.waitForFunction(() => document.querySelectorAll('#libList > li').length > 0);
     return p;
   }
@@ -443,7 +442,7 @@ function startServer() {
       ok('‹ Library goes back to the folders', !(await state(p)).on && (await state(p)).folders);
       await openTrash(p);
       await p.click('#closeLibrary');
-      await p.click('#openLibrary');
+      await (async q => { if (!(await q.isVisible('#openLibrary')) && await q.isVisible('#openHistory')) { await q.click('#openHistory'); await q.waitForTimeout(250); } await q.click('#openLibrary'); })(p); // the Library: at the chats column's foot, behind the menu button under 900 px
       await p.waitForFunction(() => document.querySelectorAll('#libList > li').length > 0);
       const st5 = await state(p);
       ok('closing the drawer closes the view: it opens again on the folders', !st5.on && !st5.trashing && st5.folders, st5);

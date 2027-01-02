@@ -434,7 +434,7 @@ async function until(fn, ms = 8000, step = 100) {
 /** Opens the Library drawer and waits for Shared with me to be read. */
 async function openDrawer(page) {
   const from = st.calls.length;
-  await page.click('#openLibrary');
+  await (async q => { if (!(await q.isVisible('#openLibrary')) && await q.isVisible('#openHistory')) { await q.click('#openHistory'); await q.waitForTimeout(250); } await q.click('#openLibrary'); })(page); // the Library: at the chats column's foot, behind the menu button under 900 px
   await until(() => libCalls(from).some(c => c.query.tagged === '1' && c.status != null), 8000);
   await page.waitForTimeout(300);
 }
@@ -594,9 +594,10 @@ function widgetWithoutTags() {
 }
 
 // ── The sections ────────────────────────────────────────────────────────────
+// 'ondemand' (m39): the panel keeps a read it did not ask to see closed under the answer.
 const PANEL_RENDERS = [
-  ['query', 'library', 'open', 'preview', 'action', 'multi', 'browse', 'plans', 'compare'],
-  ['query', 'library', 'open', 'preview', 'browse', 'plans', 'compare'],
+  ['query', 'library', 'open', 'preview', 'ondemand', 'action', 'multi', 'browse', 'plans', 'compare'],
+  ['query', 'library', 'open', 'preview', 'ondemand', 'browse', 'plans', 'compare'],
 ];
 async function claims() {
   const html = fs.readFileSync(path.join(ROOT, 'mathis.html'), 'utf8');
@@ -607,7 +608,7 @@ async function claims() {
   // m26 (this lane) or a later one (docs8 F3 moved it to m27): the newest the comment names.
   const v = tag ? Number(tag[1]) : 0;
   ok('the page loads the newest widget version its comment names (m26 or later)', tag && v >= 26 && Math.max(...named) === v, [tag && tag[1], named.slice(-3)]);
-  const pins = ['scripts/test-mathis-module.js', 'scripts/test-mathis-neurons-page.js', 'scripts/test-mathis-preview-widget-browser.js', 'scripts/test-plan-upload-browser.js'];
+  const pins = ['scripts/test-mathis-module.js', 'scripts/test-mathis-plain-page-browser.js', 'scripts/test-mathis-preview-widget-browser.js', 'scripts/test-plan-upload-browser.js'];
   const pinRe = n => new RegExp('mathis\\\\?\\.js\\\\?\\?v=m' + n + '\\b|mathis\\.js\\?v=m' + n + '\\b');
   const pinOf = f => { const s = fs.readFileSync(path.join(ROOT, f), 'utf8'); return pinRe(v).test(s) && !pinRe(v - 1).test(s); };
   ok('  …and the four tests that pin it agree (the page\'s version, not the one before)', pins.every(pinOf), pins.filter(f => !pinOf(f)));
@@ -620,11 +621,16 @@ async function claims() {
     .filter(k => typeof window.Mathis.library[k] === 'function'));
   ok('the widget\'s library has tagged, taggedCount, tagStatus, tagStatuses, markSeen, untag and untagUndo', has.length === 7, has);
   // The tag chips have their own class: the scope row's chip by the prompt (.mathis-chip) looks as before.
+  // (The plain page, m38: with nothing chosen the row shows "All divisions",
+  // a button, and no chip; a division chosen brings its chip.)
   const scope = await page.evaluate(() => {
+    if (!document.querySelector('#mathis-focus .mathis-chip')) window.Mathis.setFocus({ divisions: [{ key: 'turf', name: 'Turf Management' }] });
     const c = document.querySelector('#mathis-focus .mathis-chip');
     if (!c) return null;
     const cs = getComputedStyle(c);
-    return { display: cs.display, padding: cs.padding, font: cs.font, border: cs.borderTopColor, bg: cs.backgroundColor };
+    const out = { display: cs.display, padding: cs.padding, font: cs.font, border: cs.borderTopColor, bg: cs.backgroundColor };
+    window.Mathis.setFocus({ divisions: [] });
+    return out;
   });
   // Its look comes from the widget's own '.mathis-chip' rule and the page's: the tag chips' rule must not reach it
   // (round 1: it did, and on a 360 px phone the first-visit hint beside it ran off the screen).
@@ -1075,7 +1081,7 @@ async function fieldOnly() {
 async function olderWidget() {
   const f0 = st.calls.length;
   const { ctx, page } = await openConsole('tb.l3', { widget: widgetWithoutTags() });
-  await page.click('#openLibrary');
+  await (async q => { if (!(await q.isVisible('#openLibrary')) && await q.isVisible('#openHistory')) { await q.click('#openHistory'); await q.waitForTimeout(250); } await q.click('#openLibrary'); })(page); // the Library: at the chats column's foot, behind the menu button under 900 px
   await until(() => page.evaluate(() => document.querySelectorAll('#libList li').length > 0), 8000);
   const s = await sharedInfo(page);
   ok('a cached widget with no library.tagged: the drawer\'s files as before, no Shared with me, no dot', !s.shown && s.dot === null

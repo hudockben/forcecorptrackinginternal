@@ -1416,14 +1416,37 @@ async function saveWholeList(ctx) {
       const snap = isObj(t.snapshot) && t.via === VIA_REMOVE && isObj(t.snapshot.ticket) ? t.snapshot.ticket : t.snapshot;
       tombs.set(id, Object.assign({}, t, { snapshot: isObj(snap) ? omit(snap, drop) : snap }));
     }
+    // Leftovers (leftoversOf): a ticket the copy holds that the stored list
+    // does not, with no tombstone, but that is a row of the second copy or a
+    // kept copy of one, was deleted: it is answered so, as a tombstone would
+    // be (an edit of it to the reject log), never added. Only where a list
+    // is stored: with none the second copy is the list (listOf).
+    if (Array.isArray(value)) {
+      try {
+        for (const [id, t] of await leftoversOf(sql, co, division, stored, copy, tombs)) {
+          tombs.set(id, Object.assign({}, t, { snapshot: omit(t.snapshot, drop) }));
+        }
+      } catch (err) {
+        console.error('[linked-entries] second copy unread before a whole save:', err.message);
+        return { status: 503, body: UNCHECKED };
+      }
+    }
     // A copy holding a ticket its own login's save added dates its read no
     // later for it: it made the ticket (ownAddsUnread). Below level 2 (level
     // 1, sales) a save removes no ticket: one it leaves out is kept
     // (keepAll), as that level's remove is refused (WORDS.addLevel) and its
     // page offers no delete; so it cannot empty the list a save at a time.
+    // Nor does it add one (noAdds): its page offers no + New Entry and the
+    // op add refuses it (WORDS.addLevel), so a ticket only its copy holds is
+    // not added, answered deleted (builds 8 to 11 drop it with their own
+    // line) and kept in the reject log as 'not-added'. One it sends with no
+    // id of its own (none, an empty one, or another ticket's) is not taken
+    // either, and a stored one with no id is kept. The rest of the save
+    // lands.
+    const below = !capabilities(payload, division).canUpload;
     const m = E.mergeEntries(STORE, stored, copy, {
       who, tier, tombs, notes: mctx.notes, horizon: mctx.horizon, base: undefined, readVersion: mctx.version, ownAddsUnread: true,
-      keepAll: !capabilities(payload, division).canUpload,
+      keepAll: below, noAdds: below,
     });
     const storedById = new Map(stored.filter(isObj).map(e => [idOf(e), e]));
     let list = withCopyTies(m.value, copy, storedById);
@@ -1530,6 +1553,43 @@ async function saveWholeList(ctx) {
   if (last && last.deleted.length) body.deleted = last.deleted;
   if (rowsDeleted.length) body.rowsDeleted = rowsDeleted;
   return { status: 200, body };
+}
+
+/**
+ * The leftovers a whole save's copy holds: ids the copy carries that the
+ * stored list does not, with no tombstone, that are a row of the second copy
+ * (trucking_entries: a row no stored list holds, which an emptying save or a
+ * forced wipe left) or were kept whole when a save took one away
+ * (trucking_entries_cleared, kept for good: so after the 30-day tombstone
+ * sweep too). A tab that read the list before leftovers were hidden still
+ * holds them, and its whole save would put them back as new tickets. Map id
+ * → a tombstone-like { snapshot, via: 'leftover', by: null }; the row as it
+ * stands first, else its last kept copy. One read, only when the copy holds
+ * such ids; a read that fails throws (the save is refused, never let through
+ * unchecked).
+ */
+async function leftoversOf(sql, co, division, stored, copy, tombs) {
+  const listed = new Set(stored.map(idOf).filter(Boolean));
+  const asked = [...new Set(copy.map(idOf).filter(id => id !== null && !listed.has(id) && !tombs.has(id)))];
+  const out = new Map();
+  if (!asked.length) return out;
+  const rows = await sql`
+    SELECT r.*, 0 AS pref FROM trucking_entries r
+     WHERE r.company_code = ${co} AND r.division = ${division} AND r.id = ANY(${asked}::text[])
+    UNION ALL
+    SELECT (jsonb_populate_record(NULL::trucking_entries, k.entry)).*, 1 AS pref
+      FROM (SELECT DISTINCT ON (c.id) c.entry FROM trucking_entries_cleared c
+             WHERE c.company_code = ${co} AND c.division = ${division} AND c.id = ANY(${asked}::text[])
+               AND jsonb_typeof(c.entry) = 'object'
+             ORDER BY c.id, c.cleared_at DESC) k
+     ORDER BY pref
+  `;
+  for (const r of rows) {
+    const id = r && r.id != null ? String(r.id) : null;
+    if (!id || out.has(id) || !asked.includes(id)) continue;
+    out.set(id, { id, snapshot: ticketFromMirror(r), via: 'leftover', by: null });
+  }
+  return out;
 }
 
 /**
@@ -1843,6 +1903,60 @@ function invNewRow(entry, rowId) {
   };
 }
 
+/**
+ * PR 670 Q3: the rate an Infill Inventory entry takes from its employee, by
+ * Daily Tracking's prevailing-wage rule (api/lib/daily-money.js rateOut, the
+ * rule a daily row's employee pick follows): the employee's prevailing rate on
+ * a prevailing-wage job, the standard rate on any other. `row` is the entry's
+ * cost row as stored (its sub code and field type, which the rule also reads),
+ * or null for one about to be made. Null where the rule has nothing to say: no
+ * job, no employee, one not on the division's list, or one whose list has no
+ * rate for this side (no prevailing rate on a prevailing-wage job, no standard
+ * rate on another): the rate the entry carries then stays as it is, as before
+ * Q3, rather than being blanked to a $0 labour cost. A read that fails throws,
+ * and the change is refused, as for the job's own read.
+ */
+async function invListRate(ctx, next, row) {
+  const job = txt(next.project_id);
+  if (!job || !txt(next.employee).trim()) return null;
+  const k = await dailyMoney.readKeeperContext(ctx.sql, { companyCode: ctx.companyCode, division: ctx.division, projectId: job, rows: [], newRows: false });
+  const emp = dailyMoney.listEmployee(k.lists, next.employee);
+  if (!emp) return null;
+  const at = {
+    employee: next.employee, equipment: next.equipment, labor_hours: next.hours,
+    sub_code: row ? row.sub_code : null, cost_code: row ? row.cost_code : null, field_type: row ? row.field_type : null,
+  };
+  const rate = dailyMoney.rateOut(at, k.lists, k.prevailing, ctx.division);
+  if (rate == null) return null;
+  // Travel, a haul and Kiewit's operator rate are the row's own. Any other
+  // rate is the list's for this side, and a side the list leaves blank (or 0)
+  // has nothing to say.
+  if (dailyMoney.fromEmployeeList(at, ctx.division)) {
+    const side = safeFloat(k.prevailing ? emp.prevailing_rate : emp.non_prevailing_rate);
+    if (side === null || !(side > 0)) return null;
+  }
+  return { rate, emp };
+}
+/** `rate` is what a pick fills in for `emp`: blank, or one of the employee's two list rates; not one typed in. */
+function invIsListRate(rate, emp) {
+  const s = txt(rate).trim();
+  if (s === '') return true;
+  const r = safeFloat(s);
+  if (r === null || !emp) return false;
+  return [emp.prevailing_rate, emp.non_prevailing_rate].some(x => {
+    const f = x == null || x === '' ? null : safeFloat(x);
+    return f !== null && Math.abs(f - r) < 0.00005;
+  });
+}
+/** The ruled rate onto `next`, as the page writes a filled-in rate (blank for none): true when it changed. */
+function invTakeRate(next, ruled) {
+  if (txt(next.rate).trim() !== '' && safeFloat(next.rate) === ruled.rate) return false;
+  const want = ruled.rate ? String(ruled.rate) : '';
+  if (txt(next.rate) === want) return false;
+  next.rate = want;
+  return true;
+}
+
 // The page's map of an entry's fields onto its row (tracker.html _syncINVRowField).
 const INV_ROW_MAP = Object.freeze({
   employee: 'employee', job_class: 'job_class', rate: 'rate', hours: 'labor_hours', equipment: 'equipment',
@@ -1975,9 +2089,11 @@ async function handleInventoryPost(sql, req, res, payload, key) {
     if (!isObj(body.expect)) return res.status(400).json({ error: 'Invalid', detail: 'expect is the entry as it was read.' });
   }
   // rowFields (a `set` only): the fields sent whose cost-row write the page's
-  // own code makes (_syncINVRowField), the rest the entry's alone: a pick
+  // own code makes (_syncINVRowField), the rest the entry's alone. A pick
   // sends what it fills in (an employee's job class and rate, a machine's
-  // unit cost) with it, and the page writes only the name picked to the row.
+  // unit cost) with it and names only the name picked; since PR 670 Q3 the
+  // row takes what the pick filled in too, and an employee's rate is the one
+  // Daily Tracking's prevailing-wage rule gives on the job (planInvOp).
   // Absent: every field sent (the mapping of 2.11).
   if (body.rowFields !== undefined && body.rowFields !== null
       && (op !== 'set' || !Array.isArray(body.rowFields) || body.rowFields.some(f => typeof f !== 'string' || !INV_PAGE_FIELDS.includes(f)))) {
@@ -2119,6 +2235,10 @@ async function planInvOp(ctx, { list, tomb }) {
       equip_hours: '', material: '', supplier: '', po_num: '', units_purchased: '', unit_cost: '' }, fields);
     next.inv_number = nextINVNumber(list, await recentInvNumbers(sql, co, key));
     if (txt(next.project_id)) {
+      // Q3: a rate the employee's pick filled in follows the job's prevailing
+      // wage; one typed in stays as it is.
+      const ruled = await invListRate(ctx, next, null);
+      if (ruled && invIsListRate(next.rate, ruled.emp)) invTakeRate(next, ruled);
       const refused = await invInsertRow(ctx, next, shared);
       if (refused) return refused;
     }
@@ -2146,21 +2266,39 @@ async function planInvOp(ctx, { list, tomb }) {
         }
       }
       if (txt(next.project_id)) {
+        // Q3: the rate moves with the job's prevailing wage, where the
+        // employee's pick filled it in (or the employee is picked with it).
+        const ruled = await invListRate(ctx, next, null);
+        if (ruled && (has(fields, 'employee') || invIsListRate(next.rate, ruled.emp))) invTakeRate(next, ruled);
         const refused = await invInsertRow(ctx, next, shared);
         if (refused) return refused;
       }
     } else {
       const link = invLinkOf(cur);
+      const row = link && txt(next.project_id) ? await readRow(sql, co, division, link) : null;
+      const tombed = link && txt(next.project_id)
+        ? (row ? row.tombstoned : Boolean(await rowTombstoned(sql, co, division, link))) : false;
+      const rowOk = !tombed && Boolean(row) && txt(row.project_id) === txt(next.project_id) && row.timesheet_entry_id == null;
+      // Q3: an employee picked takes the rate Daily Tracking's prevailing-wage
+      // rule gives on this job, whatever rate the page filled in with it.
+      const picked = has(fields, 'employee');
+      const ruled = picked ? await invListRate(ctx, next, rowOk ? row : null) : null;
+      const rated = ruled ? invTakeRate(next, ruled) : false;
       if (link && txt(next.project_id)) {
-        const row = await readRow(sql, co, division, link);
-        const tombed = row ? row.tombstoned : Boolean(await rowTombstoned(sql, co, division, link));
         if (tombed) {
           // A link to a deleted row: let go of on the entry; no row comes back.
           next.inv_row_id = null;
-        } else if (row && txt(row.project_id) === txt(next.project_id) && row.timesheet_entry_id == null) {
-          // The fields the row follows, in the order sent (rowFields: those named).
-          const onRow = Array.isArray(body.rowFields)
-            ? Object.fromEntries(Object.keys(fields).filter(f => body.rowFields.includes(f)).map(f => [f, fields[f]])) : fields;
+        } else if (rowOk) {
+          // The fields the row follows, in the order sent (rowFields: those
+          // named). A pick writes what it filled in as well (Q3): an
+          // employee's job class and rate, a machine's unit cost.
+          const names = Array.isArray(body.rowFields) ? Object.keys(fields).filter(f => body.rowFields.includes(f)) : Object.keys(fields);
+          if (picked) {
+            if (has(fields, 'job_class') && !names.includes('job_class')) names.push('job_class');
+            if ((has(fields, 'rate') || rated) && !names.includes('rate')) names.push('rate');
+          }
+          if (has(fields, 'equipment') && has(fields, 'equip_unit_cost') && !names.includes('equip_unit_cost')) names.push('equip_unit_cost');
+          const onRow = Object.fromEntries(names.map(f => [f, next[f]]));
           const set = invRowSet(next, onRow);
           if (has(set, 'equipment')) set.equipment = await rowMachine(ctx, set.equipment, txt(row.project_id));
           if (tooLargeRow(set)) return { status: 400, body: INV_TOO_LARGE };

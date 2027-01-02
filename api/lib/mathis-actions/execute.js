@@ -193,16 +193,18 @@ function undoOffer(authz, row, item, resultOk, noop) {
   if (rowKinds.isRowKind(row.kind)) return rowUndoOffer(authz, row, item, resultOk, noop);
   const inv = INVERSE[row.kind];
   if (!resultOk || noop) return { offered: false, note: '' };
-  if (!inv) return { offered: false, note: 'No Undo for a move. Moving it back is a new move.' };
+  if (!inv) return { offered: false, note: policy.moveNoUndoNote(authz, row.division, item && item.request && item.request.target) };
   const ok = policy.allowed(authz, inv, row.division);
   const record = row.card && row.card.record ? row.card.record : 'it';
   if (!ok.ok) {
     return {
       offered: false,
-      note: inv === 'po.delete'
+      // Central purchasing is told why (the division's own level 3 or admin
+      // deletes there), not that its level falls short.
+      note: policy.centralUndoNote(ok) || (inv === 'po.delete'
         ? `Undo is not available at your level. Ask a level 3 user to delete ${record}.`
         : inv === 'po.restore' ? `Undo is not available at your level. Ask a level 3 user to restore ${record}.`
-          : 'Undo is not available at your level.',
+          : 'Undo is not available at your level.'),
     };
   }
   const until = new Date(Date.now() + store.UNDO_MS).toISOString();
@@ -252,6 +254,15 @@ function uniqDivs(list) {
 }
 
 /**
+ * A row kind's "no Undo at your level" note, or central purchasing's own
+ * sentence when the inverse (an order delete, e.g. Procurement's "raise one
+ * PO" Undo) was refused for that reason (policy.centralUndoNote).
+ */
+function noUndoAtLevelFor(K, item, refusal) {
+  return policy.centralUndoNote(refusal) || K.noUndoAtLevel(item);
+}
+
+/**
  * The Undo a done row-kind card offers this reader now (owner: 24 hours,
  * only while the record is as the change left it, at the inverse's own tier).
  */
@@ -261,7 +272,8 @@ function rowUndoOffer(authz, row, item, resultOk, noop) {
   const inv = K.inverse(item);
   if (!inv) return { offered: false, note: (typeof K.noUndoNote === 'function' && K.noUndoNote(item)) || 'No Undo for this change.' };
   const IK = rowKinds.spec(inv);
-  if (!IK || !IK.policy(authz, row.division).ok) return { offered: false, note: K.noUndoAtLevel(item) };
+  const ip = IK ? IK.policy(authz, row.division) : null;
+  if (!IK || !ip.ok) return { offered: false, note: noUndoAtLevelFor(K, item, ip) };
   const until = new Date(Date.now() + store.UNDO_MS).toISOString();
   const record = row.card && row.card.record ? row.card.record : 'it';
   const what = IK.danger ? (IK.verb === 'archive' ? 'an archive card' : IK.verb === 'delete' && /clear/.test(inv) ? 'a card that clears it' : 'a delete card')
@@ -773,7 +785,8 @@ function multiUndoOffer(authz, row, items, K) {
   const ONE = 'Undo is one record per card for this: ask Mathis to change each one back.';
   if (invs.length !== 1) return { offered: false, note: ONE };
   const IK = rowKinds.spec(invs[0]);
-  if (!IK || !IK.policy(authz, row.division).ok) return { offered: false, note: K.noUndoAtLevel(landed[0]) };
+  const ip = IK ? IK.policy(authz, row.division) : null;
+  if (!IK || !ip.ok) return { offered: false, note: noUndoAtLevelFor(K, landed[0], ip) };
   if (landed.length > 1 && (!IK.multi || (IK.danger && !IK.multi.red))) return { offered: false, note: ONE };
   // 24 hours from the first save (a card confirmed again days after its
   // first attempt offers no Undo of what that attempt saved).
@@ -1226,8 +1239,15 @@ async function retryUndo({ sql, authz, authorization }, row, { threadId, refuse 
   if (u.until && Date.parse(u.until) <= Date.now()) return refuse(409, 'Retry undo was offered for 24 hours, and that time is up.');
   const K = rowKinds.spec(row.kind);
   const still = (await store.getItems(sql, row.id)).filter(i => STILL.includes(i.status));
-  if (still.some(i => { const inv = K.inverse(i); return !inv || !rowKinds.spec(inv) || !rowKinds.spec(inv).policy(authz, row.division).ok; })) {
-    return refuse(403, K.noUndoAtLevel(still[0] || {}));
+  let refusal = null;
+  if (still.some(i => {
+    const inv = K.inverse(i);
+    if (!inv || !rowKinds.spec(inv)) return true;
+    const r = rowKinds.spec(inv).policy(authz, row.division);
+    if (!r.ok) refusal = r;
+    return !r.ok;
+  })) {
+    return refuse(403, noUndoAtLevelFor(K, still[0] || {}, refusal));
   }
   const claimed = await store.claimRetry(sql, { id: row.id, companyCode: authz.companyCode, userId: authz.userId, threadId });
   if (!claimed) {
@@ -1514,7 +1534,10 @@ async function undo({ sql, authz, authorization }, { id, thread, today, seq, mod
     return undoRow({ sql, authz, authorization }, row, { threadId, today, refuse, caps });
   }
   const inv = INVERSE[row.kind];
-  if (!inv) return refuse(409, 'No Undo for a move. Moving it back is a new move.');
+  if (!inv) {
+    const moved = (await store.getItems(sql, row.id))[0];
+    return refuse(409, policy.moveNoUndoNote(authz, row.division, moved && moved.request && moved.request.target));
+  }
   if (!row.finished_at || Date.now() - Date.parse(row.finished_at) > store.UNDO_MS) return refuse(409, 'Undo was offered for 24 hours, and that time is up.');
   const ok = policy.allowed(authz, inv, row.division);
   if (!ok.ok) return refuse(403, ok.reason);
@@ -1582,7 +1605,7 @@ async function undoRow({ sql, authz, authorization }, row, { threadId, today, re
   if (!row.finished_at || Date.now() - Date.parse(row.finished_at) > store.UNDO_MS) return refuse(409, 'Undo was offered for 24 hours, and that time is up.');
   const IK = rowKinds.spec(inv);
   const ok = IK ? IK.policy(authz, row.division) : { ok: false };
-  if (!ok.ok) return refuse(403, K.noUndoAtLevel(item));
+  if (!ok.ok) return refuse(403, noUndoAtLevelFor(K, item, ok));
   const ctx = { sql, authz, authorization };
   const check = await K.undoCheck(ctx, row, item);
   if (!check.ok) return refuse(check.status || 409, check.reason);

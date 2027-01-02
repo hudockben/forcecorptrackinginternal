@@ -10,11 +10,15 @@
  *     hours on the job with the most hours that day (ties: the job id, then
  *     the entry id, in plain character order). The top-up is priced at that
  *     entry's own rate, so a past entry keeps the rate it was saved with.
- *   - Every machine on a daily entry counts, the register's or not. Trucking
- *     keeps its own pricing: the Trucking tab's ticket rows (job class
- *     Trucking), payroll hauls (a "Haul — …" field type) and payroll's rows
- *     naming a truck (a Tri-Axle or Lowboy, isTruckName in api/daily-rows.js)
- *     neither count nor carry a top-up.
+ *   - Every machine on a daily entry counts, the register's or not, except:
+ *     pickups (the owner's call, 2026-12-29: a pickup's hours are the drive
+ *     to the site and back to the shop), told by the name as everywhere else
+ *     ("Pickup", "Pick-up": api/lib/operator-rate.js PICKUP_RE), are charged
+ *     the hours they ran; and Trucking keeps its own pricing: the Trucking
+ *     tab's ticket rows (job class Trucking), payroll hauls (a "Haul — …"
+ *     field type) and payroll's rows naming a truck (a Tri-Axle or Lowboy,
+ *     isTruckName in api/daily-rows.js). None of these count or carry a
+ *     top-up.
  *   - Entries of a job whose record was deleted are left out, as the job
  *     pages and the equipment figures leave them out.
  *   - Nothing is stored. The rule is worked out from the entries each time a
@@ -34,6 +38,7 @@ const MIN_HOURS = 4;
 const DIVISIONS = Object.freeze(['kiewit', 'mansio']);
 const HAUL_RE = /^\s*haul\s*[—–-]\s/i;
 const TRUCK_RE = /low[\s-]?boy|\btri[\s-]?axle/i;
+const PICKUP_RE = /\bpick\s*-?\s*ups?\b/i;
 const INJECTED_ID_RE = /^ts\d+-/;
 
 const num = v => {
@@ -58,6 +63,7 @@ function appliesTo(division) {
 function counts(r) {
   if (!r || typeof r !== 'object') return false;
   if (!machineKey(r.equipment) || !dateKey(r.date)) return false;
+  if (PICKUP_RE.test(String(r.equipment))) return false;
   if (String(r.job_class == null ? '' : r.job_class).trim().toLowerCase() === 'trucking') return false;
   if (HAUL_RE.test(String(r.field_type == null ? '' : r.field_type))) return false;
   const injected = (r.timesheet_entry_id != null && r.timesheet_entry_id !== '') || INJECTED_ID_RE.test(rowId(r));

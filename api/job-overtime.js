@@ -14,9 +14,13 @@
  * its own says so. So each employee's weeks are measured whole by payroll's own
  * weeklyOvertime (api/lib/payroll-metrics.js), which decides which entries the
  * overtime fell on — the ones worked after the fortieth hour — and those
- * entries are credited to the jobs they were filed against. That is exactly
- * how Payroll ▸ Reports ▸ Projects posts it (projectKeyOf in payroll.html), so
- * the two show the same hours for the same job.
+ * entries are credited to the jobs they were filed against. Payroll ▸ Reports
+ * ▸ Projects posts it the same way (projectKeyOf in payroll.html), but for a
+ * day payroll split across jobs: Projects posts each part that went to another
+ * job to that job, its share of the day's overtime with it (splitPartsOf, from
+ * the split_parts api/lib/split-prevailing.js sends), while this column keeps
+ * the whole day's overtime on the job it was filed on. On such a day the two
+ * can show different hours for the same job.
  *
  * Which days count is payroll's rule too: submitted and approved daily entries,
  * work plus travel; time off never pushes a week past forty.

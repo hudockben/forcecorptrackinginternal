@@ -62,6 +62,28 @@ module.exports = async (req, res) => {
       // always a client bug. Single-row deletes still work (count==1 case
       // proceeds with wipe).
       const incomingIds = scaleManualEntries.map(e => e && e.id).filter(Boolean);
+
+      // The table's key is the entry id alone, across companies, and this
+      // table is the only copy its GET reads. An entry sent with an id another
+      // company's entry holds was written over that company's entry (keeping
+      // its company), and this company's own was never stored. Refused before
+      // anything is written, naming the ids: nothing of this save is lost to
+      // a half-written list.
+      if (incomingIds.length) {
+        const held = (await sql`
+          SELECT id FROM scale_manual_entries
+          WHERE id = ANY(${incomingIds.map(String)}) AND company_code <> ${companyCode}
+        `) || [];
+        if (held.length) {
+          console.warn(`[scale-manual] refused a save for ${companyCode}: ${held.length} entry id(s) another company's entries hold`);
+          return res.status(409).json({
+            error: 'Not saved',
+            detail: `Nothing was saved: ${held.length === 1 ? 'one entry has an id' : held.length + ' entries have ids'} another company's entries already use. Give ${held.length === 1 ? 'it a new id' : 'them new ids'} and save again.`,
+            conflictingIds: held.map(r => String(r.id)),
+          });
+        }
+      }
+
       if (incomingIds.length) {
         await sql`
           DELETE FROM scale_manual_entries
@@ -84,9 +106,10 @@ module.exports = async (req, res) => {
       }
 
       // Upsert each entry
+      const notSaved = [];
       for (const e of scaleManualEntries) {
         if (!e || !e.id) continue;
-        await sql`
+        const written = await sql`
           INSERT INTO scale_manual_entries (
             id, company_code, label, cost_code, sub_code,
             run_qty, total_cost, labor_hrs, equip_hrs,
@@ -114,9 +137,25 @@ module.exports = async (req, res) => {
             equip_hrs     = EXCLUDED.equip_hrs,
             bid_qty       = EXCLUDED.bid_qty,
             bid_unit_cost = EXCLUDED.bid_unit_cost
+          -- Another company's entry taking this id since the check above is
+          -- left as it is, and this one is reported unsaved below.
+          WHERE scale_manual_entries.company_code = EXCLUDED.company_code
+          RETURNING id
         `;
+        if (Array.isArray(written) && !written.length
+            && ((await sql`SELECT 1 FROM scale_manual_entries WHERE id = ${e.id} AND company_code <> ${companyCode} LIMIT 1`) || []).length) {
+          notSaved.push(String(e.id));
+        }
       }
 
+      if (notSaved.length) {
+        console.warn(`[scale-manual] left ${notSaved.length} entry(ies) out of ${companyCode}'s save: another company's entries hold their ids`);
+        return res.status(409).json({
+          error: 'Not saved',
+          detail: `${notSaved.length === 1 ? 'One entry was' : notSaved.length + ' entries were'} not saved: another company's entries use the same id. Give ${notSaved.length === 1 ? 'it a new id' : 'them new ids'} and save again.`,
+          notSaved,
+        });
+      }
       return res.json({ ok: true });
     }
 

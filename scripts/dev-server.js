@@ -112,6 +112,8 @@ app.all('/api/company/branding',         require('../api/company/branding'));
 app.all('/api/company/deleted-came-back', require('../api/company/deleted-came-back'));
 /** Manage System → Data Check: Paving and Kiewit jobs archived where no page can show them */
 app.all('/api/company/hidden-archived-jobs', require('../api/company/hidden-archived-jobs'));
+/** Manage System → Data Check: truck ticket leftovers no stored list holds, and the copies kept */
+app.all('/api/company/ticket-leftovers', require('../api/company/ticket-leftovers'));
 app.all('/api/custom-report-schedules',  require('../api/custom-report-schedules'));
 app.all('/api/ai/report-builder',        require('../api/ai/report-builder'));
 

@@ -214,6 +214,13 @@ let oldApi = null, oldTools = null;
     if (!m) { console.error(`\nThe words told to every widget were not found in today's ${file}: ${re}`); process.exit(1); }
     return m[0];
   };
+  // A part of m15's own text, found by pattern (so a pair names m15's words
+  // without copying them here).
+  const m15Part = (src, re, file) => {
+    const m = src.match(re);
+    if (!m) { console.error(`\nm15's ${file} no longer has ${re}`); process.exit(1); }
+    return m[0];
+  };
   const edit = (src, pairs, file) => pairs.reduce((out, [from, to]) => {
     const n = out.split(from).length - 1;
     if (n !== 1) { console.error(`\nm15's ${file} no longer has «${from.slice(0, 80)}» exactly once (${n}).`); process.exit(1); }
@@ -235,6 +242,27 @@ let oldApi = null, oldTools = null;
     ['\nmodule.exports = async (req, res) => {',
       nowPart(nowApi, /\nfunction levelLine\(authz, division, scope\) \{\n[\s\S]*?\n\}\n/, 'api/ai/mathis.js') + '\nmodule.exports = async (req, res) => {'],
     ['`Their permission level is ${authz.role}.`', 'levelLine(authz, division, scope)'],
+    // The model and its token cap (M1, the newer model) are every widget's alike.
+    [m15Part(apiSrc, /const MODEL\s+= '[^']+';/, 'api/ai/mathis.js'), nowPart(nowApi, /const MODEL\s+= '[^']+';/, 'api/ai/mathis.js')],
+    ['const MAX_TOKENS        = 8192;', nowPart(nowApi, /const MAX_TOKENS\s+= \d+;/, 'api/ai/mathis.js')],
+    // Tables only when asked (T1, the owner's words of 2026-12-31): the one
+    // cached prompt tells every widget alike that a read the user did not
+    // ask to see is not drawn, and that the words carry the figures. Each of
+    // m15's lines stands replaced by today's, read from today's file.
+    ['no list of what else you could look up, no summary of the table.',
+      nowPart(nowApi, /no list of what else you could look up, no summary of [^.\n]*\./, 'api/ai/mathis.js')],
+    [m15Part(apiSrc, /\nEvery read with show "answer" \(the default\) is drawn under your reply as a table;[^\n]*/, 'api/ai/mathis.js'),
+      nowPart(nowApi, /\nReads are not drawn unless the user asked to see rows\.[^\n]*/, 'api/ai/mathis.js')],
+    [m15Part(apiSrc, /\n- "Which jobs are projected to finish over budget\?"[^\n]*/, 'api/ai/mathis.js'),
+      nowPart(nowApi, /\n- "Which jobs are projected to finish over budget\?"[^\n]*\n- "List the jobs projected to finish over budget\."[^\n]*/, 'api/ai/mathis.js')],
+    [m15Part(apiSrc, /\n- A job name typed slightly wrong[^\n]*\n/, 'api/ai/mathis.js'),
+      nowPart(nowApi, /\n- A job name typed slightly wrong[^\n]*\n\nWhen the user asks to see the rows[^\n]*\n/, 'api/ai/mathis.js')],
+    [m15Part(apiSrc, /\nA follow-up about figures already on screen[^\n]*/, 'api/ai/mathis.js'),
+      nowPart(nowApi, /\nA follow-up about figures already given[^\n]*/, 'api/ai/mathis.js')],
+    ['there is no table beside the answer to check it against', 'there is no data under the answer to check it against'],
+    [m15Part(apiSrc, /\nThe user is shown a table built from each "answer" read under your reply[^\n]*/, 'api/ai/mathis.js'),
+      nowPart(nowApi, /\nYour words are the answer: [^\n]*/, 'api/ai/mathis.js')],
+    ['A lookup gets its line and its table.', 'A lookup gets its figure in a line or two.'],
   ];
   const EVERY_WIDGET_TOOLS = [
     ["\n      + (catalog.some(d => d.key === 'documents')",
@@ -253,6 +281,17 @@ let oldApi = null, oldTools = null;
     // (topicsFor(division), helpFor(division, t)) would reach today's shared
     // mathis-help.js, whose calls now take the login first, and come back
     // empty; today's lines, read from today's file, stand where m15's do.
+    // Tables only when asked (T1): the show values and words every widget
+    // is given, and get_my_records takes show.
+    ["const SHOW_VALUES = ['answer', 'check'];", nowPart(nowToolsSrc, /const SHOW_VALUES = \[[^\]]*\];/, 'api/lib/mathis-tools.js')],
+    [m15Part(toolsSrc, /  description: '"answer" \(the default\): this result is the answer, drawn under your reply as a table\.[^\n]*/, 'api/lib/mathis-tools.js'),
+      nowPart(nowToolsSrc, /  description: '"answer" \(the default\): what your answer is built from;[^\n]*/, 'api/lib/mathis-tools.js').replace(/\n$/, '').replace(/\s*\+ \(withFile[^\n]*$/, '')],
+    [m15Part(toolsSrc, /      \+ 'Filter to exactly what was asked and name only the columns that answer it, with a limit that fits: [^\n]*/, 'api/lib/mathis-tools.js'),
+      nowPart(nowToolsSrc, /      \+ 'Filter to exactly what was asked and name only the columns that answer it, with a limit that fits\. [^\n]*/, 'api/lib/mathis-tools.js')],
+    ["        + 'Each result is drawn under your reply unless `show` is \"check\".',",
+      nowPart(nowToolsSrc, /        \+ 'A result is drawn under your reply only with `show` "table"[^\n]*/, 'api/lib/mathis-tools.js')],
+    ["          description: 'Which of the user\\'s own queues to read. Only the values listed are available.',\n        },\n      },\n      required: ['area'],",
+      "          description: 'Which of the user\\'s own queues to read. Only the values listed are available.',\n        },\n        show: showProperty(),\n      },\n      required: ['area'],"],
     ['\n  const topics = help.topicsFor(division);',
       nowPart(nowToolsSrc, /\n  \/\/ Written help at this login's level[\s\S]*?\n  const topics = help\.topicsFor\(authz, division, \{ tab: helpTab \}\);/, 'api/lib/mathis-tools.js')],
     ['not for figures. It returns written text and a "limits" list; what comes back is all that is written, and you still cannot see the screen. Topics: \'\n'
@@ -364,12 +403,12 @@ console.log('\nWhat each widget is offered');
 {
   await ask({ message: 'show me the birchwood contract', division: 'all', renders: NEW_CONSOLE });
   const newNames = offered();
-  assert('a widget that claims preview: query_data\'s show takes answer, check or file',
-    JSON.stringify((showOf('query_data') || {}).enum) === JSON.stringify(['answer', 'check', 'file'])
+  assert('a widget that claims preview: query_data\'s show takes answer, table, check or file',
+    JSON.stringify((showOf('query_data') || {}).enum) === JSON.stringify(['answer', 'table', 'check', 'file'])
       && /"file": the user asked to see these files themselves; list just them\./.test(showOf('query_data').description),
     JSON.stringify(showOf('query_data')));
   for (const n of ['get_division_figures', 'get_job_history']) {
-    assert(`  ${n} keeps answer and check only`, JSON.stringify((showOf(n) || {}).enum) === JSON.stringify(['answer', 'check']),
+    assert(`  ${n} keeps answer, table and check only`, JSON.stringify((showOf(n) || {}).enum) === JSON.stringify(['answer', 'table', 'check']),
       JSON.stringify(showOf(n)));
   }
   assert('  read_library_document takes show answer or file, and says a "file" read gets only the first part',
@@ -388,8 +427,8 @@ console.log('\nWhat each widget is offered');
   await ask({ message: 'show me the birchwood contract', division: 'all', renders: OLD_CONSOLE });
   const oldNames = offered();
   for (const n of ['query_data', 'get_division_figures', 'get_job_history']) {
-    assert(`a widget that does not claim it: ${n} takes answer and check, exactly as before`,
-      JSON.stringify((showOf(n) || {}).enum) === JSON.stringify(['answer', 'check']), JSON.stringify(showOf(n)));
+    assert(`a widget that does not claim it: ${n} takes answer, table and check (no file)`,
+      JSON.stringify((showOf(n) || {}).enum) === JSON.stringify(['answer', 'table', 'check']), JSON.stringify(showOf(n)));
   }
   assert('  read_library_document takes no show', toolDef('read_library_document') && showOf('read_library_document') === undefined,
     JSON.stringify(toolDef('read_library_document')));
@@ -411,10 +450,18 @@ console.log('\nAn older widget gets what m15 gave it');
 for (const [who, renders, division] of [['the m15 console', OLD_CONSOLE, 'all'], ['the m15 floating panel', OLD_PANEL, 'paving'],
   ['a widget from before open (query, library)', ['query', 'library'], 'paving']]) {
   const body = () => ({ message: 'show me the birchwood contract', division, renders: renders.slice() });
+  // Fields every widget is sent alike since m15, taken out of both sides: the
+  // cache marker on the last read tool (K1) and the speed field (F1).
+  const wire = call => {
+    const c = JSON.parse(JSON.stringify(call || {}));
+    delete c.speed;
+    (c.tools || []).forEach(t => { delete t.cache_control; });
+    return JSON.stringify(c);
+  };
   await ask(body(), { api: oldApi });
-  const before = JSON.stringify(modelCalls[0]);
+  const before = wire(modelCalls[0]);
   await ask(body());
-  const now = JSON.stringify(modelCalls[0]);
+  const now = wire(modelCalls[0]);
   let at = 0;
   while (at < before.length && before[at] === now[at]) at++;
   assert(`${who}: the model call (tools, system prompt, context) is byte for byte m15's`,

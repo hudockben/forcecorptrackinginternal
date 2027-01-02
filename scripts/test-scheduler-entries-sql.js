@@ -619,16 +619,21 @@ async function testLevels() {
   const l2 = await post(U.A, AK, addBody());
   const plat = await post(U.PLAT, AK, { rid: newRid(), op: 'add', date: D(3), booking: { resource: 'Kim Placeholder', kind: 'emp', ...JOB1 } });
   assert('levels: level 2 and platform make bookings', l2.statusCode === 200 && plat.statusCode === 200, show(l2) + ' | ' + show(plat));
-  // Whole saves keep today's reach.
+  // Whole saves keep today's reach, but for a legacy login with no
+  // Scheduler role: the page turns it away (scheduler.html hasAccess), and
+  // the server now does too (SFX-7 NEW-5, auth.js mapOnlyHeld).
   const now = (await readVal(U.L1, AK));
   const l1put = await put(U.L1, AK, Object.assign({}, now, { assignments: Object.assign({}, now.assignments, { [D(4)]: [bk('lv1', 'Pat Example', JOB2)] }) }));
-  const legacyNow = (await readVal(U.LEGACY, AK));
-  const legacyPut = await put(U.LEGACY, AK, Object.assign({}, legacyNow, { assignments: Object.assign({}, legacyNow.assignments, { [D(5)]: [bk('lv2', 'Lee Sample', JOB2)] }) }));
+  const legacyGet = await get(U.LEGACY, AK);
+  const legacyPut = await put(U.LEGACY, AK, Object.assign({}, now, { assignments: Object.assign({}, now.assignments, { [D(5)]: [bk('lv2', 'Lee Sample', JOB2)] }) }));
   const salesPut = await put(U.SALES, AK, now);
   const v = await blob(AK);
-  assert('(guard) levels: a level 1 and a legacy login still save the page whole (today\'s reach); sales still cannot',
-    l1put.statusCode === 200 && legacyPut.statusCode === 200 && !!byId(v, 'lv1') && !!byId(v, 'lv2') && salesPut.statusCode === 403,
-    [l1put, legacyPut, salesPut].map(show).join(' | '));
+  assert('(guard) levels: a level 1 still saves the page whole (today\'s reach); sales still cannot',
+    l1put.statusCode === 200 && !!byId(v, 'lv1') && salesPut.statusCode === 403,
+    [l1put, salesPut].map(show).join(' | '));
+  assert('levels: a legacy login with no Scheduler role can neither read nor save the page whole (403), nothing written (regression: before, it saved)',
+    legacyGet.statusCode === 403 && legacyPut.statusCode === 403 && !byId(v, 'lv2'),
+    [legacyGet, legacyPut].map(show).join(' | '));
   // A Mathis card's rid from a page; the same from the action layer.
   const fromPage = await post(U.A, AK, { rid: `mathis.${'a'.repeat(32)}`, op: 'add', date: D(5), booking: { resource: 'Ray Testman', kind: 'emp', ...JOB2 } });
   const fromCard = await post(U.A, AK, { rid: `mathis.${'b'.repeat(32)}`, op: 'add', date: D(5), booking: { resource: 'Ray Testman', kind: 'emp', ...JOB2 } }, { mathis: true });

@@ -1130,15 +1130,16 @@ async function openInPlace() {
   await page.evaluate(() => window.Mathis.newThread());
   await page.waitForTimeout(200);
   c0 = st.calls.length;
-  await page.click('#openHistory');
+  // The chats: a column on a desk, behind the menu button on a narrow screen.
+  if (await page.isVisible('#openHistory')) await page.click('#openHistory');
   await page.locator(`li[data-id="${tid}"] .t-open`).click();
-  await page.waitForFunction(() => /Tables from earlier answers/.test((document.getElementById('mathis-log') || {}).textContent || ''), null, { timeout: 8000 }).catch(() => {});
+  await page.waitForFunction(() => /Data from earlier answers/.test((document.getElementById('mathis-log') || {}).textContent || ''), null, { timeout: 8000 }).catch(() => {});
   const re = await page.evaluate(() => {
     const log = document.getElementById('mathis-log');
     return { lists: log.querySelectorAll('.mathis-browse, .mathis-browse-open, .mathis-browse-sub').length, text: log.textContent };
   });
   ok('reopened from History: the words of each turn and the note that tables are not kept, as before; no list, nothing asked',
-    re.lists === 0 && /Tables from earlier answers aren\u2019t kept/.test(re.text) && re.text.includes("What's in the Specs folder?") && re.text.includes(ANSWER)
+    re.lists === 0 && /Data from earlier answers isn\u2019t kept/.test(re.text) && re.text.includes("What's in the Specs folder?") && re.text.includes(ANSWER)
       && browseCalls(c0).length === 0, [re.lists, re.text.slice(0, 300)]);
   await noErrors(page, 'console (open in the list)');
   await ctx.close();

@@ -464,7 +464,9 @@ function salesJobShown(record) {
 // rates and details (api/lib/lists-keep.js).
 const EMPLOYEE_RATE_KEYS = Object.freeze(['non_prevailing_rate', 'prevailing_rate', 'rate', 'pw_rate', 'non_pw_rate', 'pwRate', 'nonPwRate']);
 // register_rate: the sheet's rate beside a division's own (equipment-rename.js registerEl).
-const EQUIPMENT_RATE_KEYS = Object.freeze(['unit_cost', 'unitCost', 'register_rate']);
+// own_rate: the mark that the division typed a rate of its own, which says
+// which machines have one: not sent where the rate is not.
+const EQUIPMENT_RATE_KEYS = Object.freeze(['unit_cost', 'unitCost', 'register_rate', 'own_rate']);
 const LIST_RATE_KEYS = Object.freeze({ employees: EMPLOYEE_RATE_KEYS, equipment: EQUIPMENT_RATE_KEYS, equipmentList: EQUIPMENT_RATE_KEYS });
 
 /** A supplier as sent below level 3: its name alone (a bare string as it is). */

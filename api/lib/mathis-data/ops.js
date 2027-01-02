@@ -121,14 +121,15 @@ function capByDate(rows, cap, dateKey) {
  * list) and 'error' are different facts: the first sends the page to its
  * table fallback, the second is a read that failed and is reported as such.
  * A stored value that is not a list is treated as unreadable, as the Mathis
- * digests' listOrNull does — never as no records.
+ * digests' listOrNull does — never as no records. `stored`: a list is stored
+ * (empty or not), as against no row at all.
  */
 async function readListBlob(c, key) {
   const rows = await c.sql`SELECT value FROM app_data WHERE key = ${`${c.companyCode}:${key}`}`;
-  if (!rows.length || rows[0].value == null) return { status: 'empty', list: [] };
+  if (!rows.length || rows[0].value == null) return { status: 'empty', stored: false, list: [] };
   const v = rows[0].value;
   if (!Array.isArray(v)) throw new Error(`${key} is not a list`);
-  return { status: v.length ? 'ok' : 'empty', list: v.filter(x => x && typeof x === 'object') };
+  return { status: v.length ? 'ok' : 'empty', stored: true, list: v.filter(x => x && typeof x === 'object') };
 }
 
 /** Job names for the job divisions among `divisions`, by division then id. Never fatal. */
@@ -502,10 +503,16 @@ const poDeliveries = {
 // The pages that carry a Trucking tab and read /api/trucking?division=.
 const TRUCKING_TAB_DIVISIONS = ['turf', 'paving', 'kiewit', 'mansio'];
 
-/** One division's trucking-tab entries: the blob, then the table when the blob is empty — api/trucking.js's GET. */
+/**
+ * One division's trucking-tab entries, as api/trucking.js's GET reads them:
+ * the list stored, empty or not; the table only where no list is stored. A
+ * row of the table that a stored list does not hold is a leftover, not a
+ * ticket: never counted (the morning list's pending tickets, the module's
+ * trucks today follow).
+ */
 async function readTruckingTab(c, d, scope) {
   const blob = await readListBlob(c, `fct_trucking:${d}`);
-  if (blob.status === 'ok') return { list: blob.list, capped: false };
+  if (blob.status === 'ok' || blob.stored) return { list: blob.list, capped: false };
   const from = scope.from || null;
   const to = scope.to || null;
   const raw = await c.sql`

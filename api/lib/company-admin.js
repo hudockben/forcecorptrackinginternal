@@ -10,9 +10,10 @@
  * keeps as the highest role the login holds anywhere.
  *
  * Used by the old table endpoints no page calls any more, or calls only to
- * read: api/suppliers.js, api/cost-rows.js, api/scale-manual.js, and the
- * writes of api/equipment.js and api/employees.js. Each page keeps those lists
- * in its own lists record, saved through /api/data, which fills these tables.
+ * read: api/scale-manual.js, and the writes of api/equipment.js and
+ * api/employees.js. (api/suppliers.js and api/cost-rows.js, which no page
+ * called, are gone; their tables stay.) Each page keeps those lists in its own
+ * lists record, saved through /api/data, which fills these tables.
  *
  * That route is not closed by this. api/data/[key].js checks only that the
  * caller holds the record's division, not the level: a level 1, level 2 or

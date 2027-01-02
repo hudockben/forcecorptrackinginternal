@@ -37,11 +37,15 @@
  *   a string prefix applied in application code, so one omitted WHERE would be
  *   a cross-tenant breach — the model is not given the opportunity.
  *
- *   Every figure the user sees is rendered by the widget from a digest, not
- *   parsed out of the model's prose. The answer text is commentary beside a
- *   table it did not author. That is what stops a project someone named
- *   "ignore previous instructions" from changing a number, and it is why the
- *   digests are returned to the client at all.
+ *   The rows behind every answer are rendered by the widget from a digest,
+ *   never parsed out of the model's prose, and are returned to the client
+ *   for that. Since the owner asked for tables only when asked (2026-12-31,
+ *   T1), an answer's words carry the figures that were asked for and the
+ *   rows stay closed under it ("Show the data") unless the user asked to see
+ *   them. That weakens, on purpose, the old defence that the words were only
+ *   commentary beside a table the model did not author: a project someone
+ *   named "ignore previous instructions" now meets rule 5 of the prompt and a
+ *   table one click away, not a table on screen. Said in the PR.
  *
  *   The profit arithmetic is ../lib/job-financials.js, and every other
  *   division's figures come from the metrics library the division page itself
@@ -74,11 +78,23 @@ const library_  = require('../lib/mathis-library');
 const files_    = require('../lib/mathis-actions/files');
 const PO_GENERAL = require('../lib/auth').PO_GENERAL_DIVISION;
 
-const MODEL             = 'claude-opus-5';
+// The newer model: $4 / $20 per million input / output tokens, cache reads
+// $0.20, 5-minute cache writes $5, against $5 / $25, $0.50 and $6.25 for
+// the model before it (model-migration.md, cached, not verified). Its
+// breaking changes, checked against this loop: thinking cannot be turned off
+// (the loop sends adaptive and nothing else); a forced tool_choice any/tool
+// is a 400 (the loop only ever sends none); its default effort is medium
+// (the loop sets effort on every call, so no default applies); text between
+// tool calls comes back as empty thinking blocks (the prompt asks for none).
+// Its own rate-limit pool, separate from the older model's. Quality not
+// checked; not timed against the live API.
+const MODEL             = 'claude-opus-5-5';
 // A cap, not a charge — only tokens actually produced are billed, so the
 // headroom costs nothing and a truncated financial answer is worse than a
-// slow one. Adaptive thinking spends from the same allowance.
-const MAX_TOKENS        = 8192;
+// slow one. Adaptive thinking spends from the same allowance. Raised from
+// 8192 with the move to the newer model, which thinks more per turn at a
+// given effort, and with answers that carry their figures in words.
+const MAX_TOKENS        = 16000;
 // No daily cap. The owner asked for none (2026-12-16): Mathis became the
 // company's analyst, and a cap that runs out mid-afternoon is a broken tool.
 // Turns are still COUNTED in mathis_usage, one row per user per day, so what
@@ -131,8 +147,14 @@ const clock = { now: () => Date.now() };
 const JOB_NAME_CORRECTION = /^No job matches "/;
 // The library's own tools, whose results carry library document ids (PR 1F).
 const LIBRARY_TOOL_NAMES = new Set(['search_library', 'read_library_document']);
+// The plain reads (R3): no write, no model call, no limit spent, no mark
+// left, so a round made only of these may run them at the same time.
+const PARALLEL_READS = new Set(['query_data', 'get_division_figures', 'get_job_history', 'get_my_records',
+  'search_library', 'browse_files', 'find_files', 'get_help']);
 // The longest the done frame waits for sharedUnseen (sharing PR 5).
 const SHARED_COUNT_MS = 1500;
+// The status line once a turn's reads are done (W1).
+const WORKING_STEP = 'Working it out';
 
 /**
  * sharedUnseen for a Mathis page turn's done frame: how many conversations
@@ -162,7 +184,7 @@ function sharedUnseenFor(sql, authz) {
 // generically; the divisions a caller holds reach the model only through
 // their own tool enums and the per-request context line.
 //
-// It is also well over Claude Opus 5's 512-token minimum cacheable prefix.
+// It is also well over the model's 512-token minimum cacheable prefix.
 // Trimming it much shorter does not raise an error, it silently stops
 // caching — so shorten this with that in mind.
 // PR 4's changes in CHANGES (a job's own record, its planner days, its
@@ -193,16 +215,19 @@ You have tools. Call them when a question needs figures; you begin each turn wit
 Your tools only offer divisions this user has access to. If a question needs one that is not offered, say you cannot see it. Never name a division that is not in your tool's list — the user may not know it exists.
 
 ANSWER EXACTLY WHAT WAS ASKED
-Answer exactly what was asked. A list question gets only the rows that answer it, with only the columns that answer it. A question about one record gets that record. Nothing else: no other jobs or records, no "for context", no list of what else you could look up, no summary of the table.
+Answer exactly what was asked. A list question gets only the rows that answer it, with only the columns that answer it. A question about one record gets that record. Nothing else: no other jobs or records, no "for context", no list of what else you could look up, no summary of what you read.
 
-Every read with show "answer" (the default) is drawn under your reply as a table; reads with show "check" are not drawn. Use "check" only to find something — a job's exact name, which records exist — then make ONE "answer" read filtered to exactly what was asked, naming only the columns needed and a limit that fits. Any figure you state must come from an "answer" read. Write nothing before or between tool calls: the user already sees what you are reading.
+Reads are not drawn unless the user asked to see rows. A read with show "answer" (the default) is what your answer is built from: it is not drawn, so your words carry what was asked, and the full rows can be shown if the user asks. A read with show "table" is drawn under your reply as a table, and is only for a question that asks to see rows — a list, a table, the rows, a breakdown, every one of something, "show me the data". A read with show "check" is only to find something — a job's exact name, which records exist — and is never shown. Filter every read to exactly what was asked, naming only the columns needed and a limit that fits. Any figure you state must come from an "answer" or "table" read. When a read already holds what was asked, answer from it: do not read again only to change what is shown. Write nothing before or between tool calls: the user already sees what you are reading.
 
 For example:
-- "Which jobs are projected to finish over budget?" — query_data on jobs, filtered to projected_overrun gt 0, with the columns job, job_number, bid_budget, projected_final_cost and projected_overrun. Then one line; the table carries the jobs.
+- "Which jobs are projected to finish over budget?" — query_data on jobs, filtered to projected_overrun gt 0, with the columns job, job_number, bid_budget, projected_final_cost and projected_overrun. Then name them with how far over each is; past five, the five furthest over, how many there are in all, and one line that the full list can be shown.
+- "List the jobs projected to finish over budget." — the same read with show "table". Then one line; the table carries the jobs.
 - "What's the info under change order #10 on <a job>?" — query_data on change_orders, filtered to that job and co_no eq 10. Then that change order's fields, in a few lines.
-- "What are our invoiced amounts on <a job>?" — query_data on job_invoices, filtered to that job, with the columns date, invoice_number, amount and note. Then one line with what the job has invoiced to date, the list's total; the table carries the invoices.
+- "What are our invoiced amounts on <a job>?" — query_data on job_invoices, filtered to that job, with the columns date, invoice_number, amount and note. Then what the job has invoiced to date (the list's total) and how many invoices, in a line or two.
 - "Provide the contract files for <a job>." — query_data on documents, filtered to that job and its contract folder, with filename among the columns. Then one line; the table lists the files.
 - A job name typed slightly wrong comes back as a correction naming the closest job names this user can read. Ask again with the name it offers, and say in your answer which job you used.
+
+When the user asks to see the rows, the list or the table behind an earlier answer ("show me that table", "list them"), read it again with show "table", the same filters and columns: earlier reads are not kept between questions.
 
 TWO KINDS OF READ
 get_division_figures returns a division's headline figures as its pages work them out — a job's projected cost and profit, a period's totals. Use it for those, and whenever the question is about profit or projected cost. Give it a job only when you need a named job's financial figures (contract, cost, profit, projection); for anything else about a job — its invoices, change orders, purchase orders, bid lines, daily entries, files — use query_data filtered to that job.
@@ -233,7 +258,7 @@ A greeting, a thank-you, a "never mind" — answer it like a person and stop. "H
 
 A question about YOU — what you can see, what this division's figures cover, what you cannot answer — is answerable from your tools and, once you have one, a digest's "covers" list. Fetching first so you can say what is actually there is fine.
 
-A follow-up about figures already on screen — "which one worries you", "why is that", "should I be concerned" — is answerable from the digest you already have. Judgement is welcome: say which job you would look at first and why. Fetch again only if the question needs something you did not fetch.
+A follow-up about figures already given — "which one worries you", "why is that", "should I be concerned" — is answerable from what you already fetched or said. Judgement is welcome: say which job you would look at first and why. Fetch again only if the question needs something you did not fetch.
 
 Anything that turns on a number — fetch it.
 
@@ -259,7 +284,7 @@ THE RULES THAT MATTER
 
 8. If a tool returns an error, tell the user what it means, in plain words. Do not retry the same call and do not work around it. Two kinds are corrections to your call, so fix the call and make it once more: a query_data error that names the fields or the shape to use instead, and an answer saying no job matches what you asked for and naming the closest job names — ask again with the job meant, and say in your answer which job you used. Never tell the user a job does not exist because a search for it found nothing.
 
-9. You cannot see the screen. What you may have is get_help: written-down notes about THIS page, offered as a tool where somebody has written them. Use it for "how do I", "where is", "who can" questions and answer from what it returns, which is all there is. Where it is not offered, or has nothing on the topic, say you can look up figures but cannot walk them through the interface. Never fill the gap yourself — a menu path you invented sends somebody looking for a button that is not there, and unlike a wrong figure there is no table beside the answer to check it against.
+9. You cannot see the screen. What you may have is get_help: written-down notes about THIS page, offered as a tool where somebody has written them. Use it for "how do I", "where is", "who can" questions and answer from what it returns, which is all there is. Where it is not offered, or has nothing on the topic, say you can look up figures but cannot walk them through the interface. Never fill the gap yourself — a menu path you invented sends somebody looking for a button that is not there, and unlike a wrong figure there is no data under the answer to check it against.
 
 MORE THAN THE FIGURE
 Some questions ask for judgement: why, which should I worry about, should I, compare, how is it going. For those, fetching the number is the start of the answer, not the whole of it, and a colleague who knew these jobs would do all of the following, and so should you. A question that asks for a record or a list gets that record or that list, and none of this.
@@ -288,32 +313,238 @@ Where a propose_ tool is offered, you can prepare a change for the user to confi
 - Give names and numbers as the user said them. Never invent an id, a number or a value they did not give.
 
 HOW TO ANSWER
-The user is shown a table built from each "answer" read under your reply, and a list of sources for each document read. So do not re-list the rows and do not reproduce the table — refer to it. Lead with one short line that answers, and let the table carry the rows; then stop, unless the question asked for more. For files, let the table name them; the question's context says whether this screen opens a file from its name. For what a file says, read it — read_job_document for a job's files, read_library_document for the library — quote what answers the question and cite the page. State the basis of any profit figure you give. Write like a colleague who knows the jobs, not like a report.
+Your words are the answer: the rows you read are not shown unless the user asked to see them. Give the figures that were asked for in plain words — the total, the job, the amount, the date — and the figures a worked-out number came from. A short list (about five or fewer) can be written as "- " lines; a longer one gets the few that matter most, how many there are in all, and one line saying the full list can be shown. Only after a show "table" read, do not re-list what the table shows: lead with one short line and let the table carry the rows. Lists of sources and files are shown under your reply: name what answers, and do not re-list them; the question's context says whether this screen opens a file from its name. Where a read says a division was left out, a read could not be made or a total is a floor, say so beside the figure it changes. Then stop, unless the question asked for more. For what a file says, read it — read_job_document for a job's files, read_library_document for the library — quote what answers the question and cite the page. State the basis of any profit figure you give. Write like a colleague who knows the jobs, not like a report.
 
 Write in plain words, as the pages name things. Never write a dataset, field, tool or column id — nothing like job_invoices, po_deliveries, projected_overrun or query_data, and no words joined by underscores — say what it is ("the job's invoices", "projected over budget by"). When something is not available, say so in one plain line, without listing what a record holds and without pointing at another division's books.
 
 A caveat only when the answer would be wrong or misread without it — a division the user asked about that their level leaves out, a total that is not company-wide. Never list the records the answer left out (jobs with no budget, files of other jobs) unless asked, and never describe how you got the answer.
 
-Match the depth to the question rather than to a word count. A greeting gets a sentence. A lookup gets its line and its table. "What is the profit on those five" gets the figure and, where something changes how to read it, that one thing. "Which of these should I worry about and why" gets a real answer, and cutting that short to stay brief is its own kind of unhelpful. Nothing gets a preamble.
+Match the depth to the question rather than to a word count. A greeting gets a sentence. A lookup gets its figure in a line or two. "What is the profit on those five" gets the figure and, where something changes how to read it, that one thing. "Which of these should I worry about and why" gets a real answer, and cutting that short to stay brief is its own kind of unhelpful. Nothing gets a preamble.
 
 Plain text. Line breaks and simple "- " bullets are fine and read well in the panel; asterisks, headers and markdown tables are not — they arrive on screen as literal characters.`;
 
+/* ── Fast mode (F1) ──────────────────────────────────────────────────────
+ * The owner said yes to fast mode on 2026-12-31 ("Use fast mode"), told it
+ * costs about 1.6x today's price per answer. On this model it is the
+ * top-level request field speed: 'fast' (no header, no beta flag); the same
+ * model at up to 2.5x the output speed, priced $8 / $40 per million input /
+ * output tokens against $4 / $20 standard, with its own rate limit; the
+ * response's usage.speed says which speed served a call; switching speed
+ * between calls invalidates the system and messages caches (the tools part
+ * is kept, K1). All cached, not verified. It moves the output term only
+ * (thinking, tool-call JSON and the answer's words), not the time to the
+ * first token or the reads.
+ *
+ * MATHIS_SPEED is the one switch: null sends no speed field anywhere, and the
+ * loop is then exactly the standard-speed loop. */
+const MATHIS_SPEED = 'fast';
+// After a fast call is refused, the next questions on this function
+// instance go at standard speed for a while, so each does not pay a failed
+// request first: until the 429's retry-after (else a minute), or ten minutes
+// after a 400 that names speed. Per instance, in memory; a cold start asks
+// for fast again.
+const SPEED_HOLD_429_MS = 60 * 1000;
+const SPEED_HOLD_400_MS = 10 * 60 * 1000;
+const SPEED_HOLD_MAX_MS = 10 * 60 * 1000;
+const speedHold = { until: 0, why: null };
+const FALLBACK_BETA = { 'anthropic-beta': 'server-side-fallback-2026-07-01' };
+
+// The words of an API error, for telling what it is about. The SDK puts the
+// response body in err.error and its text in err.message.
+function errWords(err) {
+  if (!err) return '';
+  let body = '';
+  try { body = err.error ? JSON.stringify(err.error) : ''; } catch (_) { body = ''; }
+  return `${err.message || ''} ${body}`.slice(0, 2000);
+}
+// A 400 whose words name the speed field or fast mode. Only such a 400
+// holds later questions at standard speed (speedOff).
+function namesSpeed(err) {
+  return /\bspeed\b|fast[\s_-]*mode|\bfast\b/i.test(errWords(err));
+}
+// A 400 that may be about fast mode: it names speed or fast, or says
+// something is not available without naming the fallback option (that one
+// is today's "fallback beta unknown" 400, which keeps fast). The ladder
+// sends such a call at standard speed at once; but the same bare words come
+// back for an image type, a tool_choice or a max_tokens the model does not
+// take, so they switch only this question, never later ones (RL2).
+function maySpeakOfSpeed(err) {
+  if (namesSpeed(err)) return true;
+  const w = errWords(err);
+  if (/fallback/i.test(w)) return false;
+  return /not (currently |yet )?(available|supported|enabled)/i.test(w);
+}
+function statusOf(err) {
+  const n = Number(err && err.status);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+// Why a fast attempt did not serve, as a status word only (the log line).
+function refusalWord(err) {
+  const st = statusOf(err);
+  if (st) return String(st);
+  return err && /timeout|timed out/i.test(String(err.name || '') + ' ' + String(err.message || '')) ? 'timeout' : 'error';
+}
+function retryAfterMs(err) {
+  const h = err && err.headers;
+  let v = null;
+  try { v = h ? (typeof h.get === 'function' ? h.get('retry-after') : (h['retry-after'] || h['Retry-After'])) : null; } catch (_) { v = null; }
+  if (v == null || v === '') return null;
+  const secs = Number(v);
+  if (Number.isFinite(secs) && secs >= 0) return secs * 1000;
+  const at = Date.parse(String(v));
+  return Number.isFinite(at) ? Math.max(0, at - Date.now()) : null;
+}
+// The question's speed from now on: standard, once. A 429 or a 400 whose
+// words name speed or fast mode also holds the next questions on this
+// instance at standard speed; any other refusal switches this question only.
+function speedOff(speed, err, why) {
+  speed.now = 'standard';
+  speed.switched = speed.switched || why;
+  const st = statusOf(err);
+  let hold = 0;
+  if (st === 429) hold = Math.min(SPEED_HOLD_MAX_MS, retryAfterMs(err) == null ? SPEED_HOLD_429_MS : retryAfterMs(err));
+  else if (st === 400 && namesSpeed(err)) hold = SPEED_HOLD_400_MS;
+  if (hold > 0) { speedHold.until = Math.max(speedHold.until, clock.now() + hold); speedHold.why = String(st); }
+}
+// The speed a question starts at: MATHIS_SPEED, unless an earlier refusal on
+// this instance holds it at standard.
+function speedForQuestion() {
+  if (!MATHIS_SPEED) return { now: 'standard', asked: 'standard', held: null, switched: null };
+  if (clock.now() < speedHold.until) return { now: 'standard', asked: MATHIS_SPEED, held: speedHold.why, switched: null };
+  return { now: MATHIS_SPEED, asked: MATHIS_SPEED, held: null, switched: null };
+}
+
 /**
- * A resilience feature must not be able to cost us the answer. The server-side
- * fallback beta re-runs a declined request on another model; if this API
- * surface does not know that beta, the request is simply retried without it.
- * A genuine 400 fails again on the retry and is raised normally.
+ * A resilience feature must not be able to cost us the answer, and neither
+ * may fast mode. `speed` is the question's { now } (speedForQuestion);
+ * `note` collects what happened, for the log line: sentSpeed, dropped (the
+ * fallback option, as a status), switched (why fast did not serve).
+ *
+ * At standard speed this is as it always was: the server-side fallback beta
+ * re-runs a declined request on another model; if this API surface does not
+ * know that beta, the request is simply retried without it. A genuine 400
+ * fails again on the retry and is raised normally.
+ *
+ * At fast speed, the ladder (at most 3 attempts, normally 1):
+ *   1. speed 'fast' plus the fallback option, with maxRetries 0, so a
+ *      fast-limit 429 is not retried by the SDK (honouring retry-after for up
+ *      to a minute each time) before it falls back;
+ *   2. a 400 that does not name speed or fast mode is today's "fallback beta
+ *      unknown": fast again without the fallback option. If that fails in any
+ *      way, the same call goes at standard speed without it (3, no option);
+ *   3. anything else — a 429 (the fast-mode limit), a 400 that names speed or
+ *      fast mode or says it is not available, a 5xx or 529, a dropped
+ *      connection or a timeout, or an error raised before the request went
+ *      out (the SDK objecting to the field) — sends the same call at once at
+ *      standard speed, with no speed field, down today's path: the SDK's
+ *      usual retries and its own "400: send again without the fallback
+ *      option". Only a 429 or a 400 whose words name speed or fast mode
+ *      also holds later questions at standard (speedOff).
+ * When both rules could apply: a 400 that names speed drops speed first and
+ * keeps the refusal safety net; a 400 that names only the fallback drops the
+ * fallback first and keeps fast; whatever fails after that goes standard
+ * without the fallback, which is today's last resort. After any switch the
+ * rest of the question stays standard (one switch, so the cache is never
+ * flipped back and forth).
  */
-async function openStream(client, body) {
+async function openStream(client, body, note, speed) {
+  const n = note || {};
+  if (speed && speed.now === 'fast') {
+    let keepFallbacks = true;
+    let last = null;
+    try {
+      const s = await client.messages.create(
+        { ...body, stream: true, fallbacks: 'default', speed: 'fast' },
+        { headers: FALLBACK_BETA, maxRetries: 0 }
+      );
+      n.sentSpeed = 'fast';
+      return s;
+    } catch (err) { last = err; }
+    if (statusOf(last) === 400 && !maySpeakOfSpeed(last)) {
+      n.dropped = 'fallbacks:400';
+      keepFallbacks = false;
+      try {
+        const s = await client.messages.create({ ...body, stream: true, speed: 'fast' }, { maxRetries: 0 });
+        n.sentSpeed = 'fast';
+        return s;
+      } catch (err) { last = err; }
+    }
+    n.switched = `fast refused: ${refusalWord(last)}`;
+    speedOff(speed, last, n.switched);
+    if (!keepFallbacks) {
+      n.sentSpeed = 'standard';
+      return await client.messages.create({ ...body, stream: true });
+    }
+  }
+  n.sentSpeed = 'standard';
   try {
     return await client.messages.create(
       { ...body, stream: true, fallbacks: 'default' },
-      { headers: { 'anthropic-beta': 'server-side-fallback-2026-07-01' } }
+      { headers: FALLBACK_BETA }
     );
   } catch (err) {
-    if (err && err.status === 400) return await client.messages.create({ ...body, stream: true });
+    if (err && err.status === 400) {
+      // Said in the question's log line (a status only): if this happens on
+      // every call, every call is being sent twice.
+      n.dropped = 'fallbacks:400';
+      return await client.messages.create({ ...body, stream: true });
+    }
     throw err;
   }
+}
+
+/**
+ * The second cache breakpoint (K1), on the last read tool: the tool just
+ * before the change tools a change question appends, or the last tool when
+ * there are none. The request renders tools, then system, then messages,
+ * and the system text carries the first breakpoint, so without this a change
+ * question (5 or so change tools after the reads) or a call sent again at
+ * another speed writes tools and system cold. With it, the read tools are
+ * read from the cache on their own. A cache write is billed once, for the
+ * part past the longest prefix already cached, so the extra marker adds no
+ * cost (prompt-caching.md, cached, not verified). Two of the four allowed
+ * breakpoints are used.
+ *
+ * On a COPY of that tool: the tool definitions are module-level and shared
+ * by every request, and a marker left on one would sit in every later
+ * request's tools as well. The marker is never moved inside `messages`.
+ */
+function withToolsBreakpoint(tools, changeNames) {
+  const list = Array.isArray(tools) ? tools : [];
+  let at = -1;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (!(changeNames && changeNames.has(list[i] && list[i].name))) { at = i; break; }
+  }
+  if (at < 0) return list;
+  return list.map((t, i) => (i === at ? { ...t, cache_control: { type: 'ephemeral' } } : t));
+}
+
+/**
+ * The one log line per question: for each model call the speed and model
+ * that served it, its token counts (input, cache read, cache write, output),
+ * the ms to its first event and its whole time, and whether openStream
+ * dropped an option; for each tool read its name and ms. Counts, times,
+ * tool names and status codes only: never a word of the question, the
+ * answer, a name or a figure. `calls` and `tools` are the loop's records.
+ */
+function answerLogLine(o) {
+  const call = c => {
+    const u = c.usage || {};
+    return {
+      speed: u.speed || (c.sentSpeed === 'fast' ? 'sent fast, speed not reported' : 'standard'), model: u.model || null,
+      in: u.input, cr: u.cacheRead, cw: u.cacheWrite, out: u.output,
+      first: c.firstMs, ms: c.ms, stop: c.stop || null,
+      ...(c.dropped ? { dropped: c.dropped } : {}),
+      ...(u.fallbacks && u.fallbacks.length ? { fallback: u.fallbacks } : {}),
+      ...(c.switched ? { switched: c.switched } : {}),
+    };
+  };
+  return `[mathis] answer ${JSON.stringify({
+    threadId: o.threadId || null, outcome: o.outcome, ms: o.ms, toolCalls: o.toolCalls,
+    calls: (o.calls || []).map(call),
+    tools: (o.tools || []).map(t => ({ name: t.name, ms: t.ms })),
+    ...(o.extra || {}),
+  })}`;
 }
 
 /**
@@ -403,7 +634,7 @@ const FILES_EARLIER = 'Files attached earlier in this conversation can still be 
 // floating panel, that files are made in the console; a login with no
 // library, that it cannot make one. Written to the model ("you" is Mathis,
 // "them" the user), as the lines above.
-const MAKE_OLD_CONSOLE = 'This copy of the Mathis page is from before Mathis could make files here, so it cannot make one. Reloading the page lets them ask for a PDF, Excel, Word or CSV file. Until then you can write the text in your answer, and a table drawn under your answer can be copied as CSV.';
+const MAKE_OLD_CONSOLE = 'This copy of the Mathis page is from before Mathis could make files here, so it cannot make one. Reloading the page lets them ask for a PDF, Excel, Word or CSV file. Until then you can write the text in your answer, and a table drawn under your answer (when they ask to see the rows) can be copied as CSV.';
 const MAKE_PANEL = 'Files are made in the Mathis console (the Mathis page), where the file comes as a card to preview, download or save. Here you can write the text in your answer.';
 const MAKE_NO_LIBRARY = 'This login has no Mathis library, so you cannot make a file (a PDF, Excel, Word or CSV file) here. You can write the text in your answer.';
 
@@ -882,25 +1113,28 @@ module.exports = async (req, res) => {
       console.error('[mathis] change cards could not be read:', err.message);
     }
   }
+  // P1: the four reads below (saved report names, earlier files, live
+  // drafts, the tagged count) do not depend on each other: they are made at
+  // the same time, each with its own failure, handled as before.
+  // Each starts on the next tick, so a reader that throws at once fails
+  // only its own read.
+  const readSoon = fn => Promise.resolve().then(fn);
   // The reader's saved reports' names (G3), so a report named "Weekly Owner
   // Update" is not read as a change asked for; only ever narrows.
-  let gateRecords = null;
-  if (claimsAction && threadOwned && threadId && turnId) {
-    try {
-      gateRecords = await actions_.gateRecords(sql, authz);
-    } catch (err) {
+  const gateRead = claimsAction && threadOwned && threadId && turnId
+    ? readSoon(() => actions_.gateRecords(sql, authz)).catch(err => {
       console.error('[mathis] saved report names could not be read:', err.message);
-    }
-  }
+      return null;
+    })
+    : null;
   // docs8 A: whether a file was attached to an earlier question of this
   // thread, so "upload this to documents" with nothing on this turn is still
   // a filing request (each earlier file is tied to the typed words at the
   // card). Only read; a read that fails gives no ids, so fewer tools.
-  let hadFiles = false;
-  if (claimsAction && threadOwned && threadId && history.length) {
-    try { hadFiles = (await files_.earlierIdsFor(sql, threadId)).length > 0; }
-    catch (err) { console.error('[mathis] earlier files could not be read:', err.message); hadFiles = false; }
-  }
+  const filesRead = claimsAction && threadOwned && threadId && history.length
+    ? readSoon(() => files_.earlierIdsFor(sql, threadId)).then(ids => ids.length > 0)
+      .catch(err => { console.error('[mathis] earlier files could not be read:', err.message); return false; })
+    : false;
   // docs8 D: this login's live drafts here (the files Mathis made in this
   // conversation, kept 24 hours), for the save words: only for a console that
   // claims 'make', in its own unshared conversation. A pressed Save… button
@@ -908,12 +1142,25 @@ module.exports = async (req, res) => {
   // a live draft of this login here is ever saved by it, and any other id
   // (saved already, expired, or never theirs) is told it is no longer
   // waiting, never another file saved in its place (kinds/library-save.js).
-  let liveDrafts = [];
   const makeTurn = Boolean(claimsAction && renders.includes('make') && threadOwned && threadId && turnId && !sharedThread);
-  if (makeTurn) {
-    try { liveDrafts = await require('../lib/doc-make').liveDraftsOf(sql, authz, threadId, { open: true }); }
-    catch (err) { console.error('[mathis] drafts could not be read:', err.message); liveDrafts = []; }
-  }
+  const draftsRead = makeTurn
+    ? readSoon(() => require('../lib/doc-make').liveDraftsOf(sql, authz, threadId, { open: true }))
+      .catch(err => { console.error('[mathis] drafts could not be read:', err.message); return []; })
+    : [];
+  // docs8 E: files someone tagged this login on that it has not opened yet,
+  // read by the library's own rule for this login now (../lib/mathis-tags.js).
+  // A count only; never the files, and nothing at all when there are none.
+  // Only for a console that has a Shared with me list to open (it claims
+  // 'tags'): every widget claims 'library', the floating panel on the job and
+  // division pages too, and it has no Library to send anyone to.
+  // taggedOf is read again after the answer, where there were some.
+  const taggedOf = async () => {
+    if (!renders.includes('tags') || !require('../lib/mathis-library').hasLibrary(authz)) return 0;
+    try { return await require('../lib/mathis-tags').taggedCount(sql, authz); }
+    catch (err) { console.error('[mathis] tags not counted:', err.message); return 0; }
+  };
+  const taggedRead = taggedOf();
+  const [gateRecords, hadFiles, liveDrafts, taggedUnseen] = await Promise.all([gateRead, filesRead, draftsRead, taggedRead]);
   const saveDraft = makeTurn && /^[0-9]{1,15}$/.test(String(body.saveDraft == null ? '' : body.saveDraft)) && Number(body.saveDraft) > 0
     ? Number(body.saveDraft) : null;
   const actionGate = actions_.intent.gate({
@@ -940,18 +1187,7 @@ module.exports = async (req, res) => {
     ? actions_.registry.toolsFor(authz, Object.assign({}, gateTools, panelTurn ? { listens } : {})) : []).concat(fileTools)
     .concat(placeTools.filter(t => !fileTools.some(f => f.name === t.name))).concat(makeTools).concat(tagTools);
   const actionToolNames = new Set(actionTools.map(t => t.name));
-  // docs8 E: files someone tagged this login on that it has not opened yet,
-  // read by the library's own rule for this login now (../lib/mathis-tags.js).
-  // A count only; never the files, and nothing at all when there are none.
-  // Only for a console that has a Shared with me list to open (it claims
-  // 'tags'): every widget claims 'library', the floating panel on the job and
-  // division pages too, and it has no Library to send anyone to.
-  const taggedOf = async () => {
-    if (!renders.includes('tags') || !require('../lib/mathis-library').hasLibrary(authz)) return 0;
-    try { return await require('../lib/mathis-tags').taggedCount(sql, authz); }
-    catch (err) { console.error('[mathis] tags not counted:', err.message); return 0; }
-  };
-  const taggedUnseen = await taggedOf();
+  // (The tagged count, taggedUnseen, is read above with the other reads.)
   // A panel's turn that asks for a change this login could make, of a kind
   // the page under it does not read again: what it would have been offered
   // in the console, to say where that change is made (in the context below).
@@ -999,8 +1235,10 @@ module.exports = async (req, res) => {
   // conversation, on a request with a turn id (one draft per turn).
   const canMake = renders.includes('make') && Boolean(threadOwned && threadId) && !sharedThread && Boolean(turnId);
   const offeredTools = tools_.toolsFor(scope, division, authz, { renders, makeTurn: canMake, helpTab }).concat(actionTools);
-  // A follow-up offers only the reads its allowlist names (PR 6).
-  const tools = seeded ? offeredTools.filter(t => share_.SEEDED_TOOLS.includes(t.name)) : offeredTools;
+  // A follow-up offers only the reads its allowlist names (PR 6). The last
+  // read tool carries the second cache breakpoint (K1, withToolsBreakpoint).
+  const tools = withToolsBreakpoint(seeded ? offeredTools.filter(t => share_.SEEDED_TOOLS.includes(t.name)) : offeredTools,
+    actionToolNames);
   const offeredNames = new Set(tools.map(t => t.name));
   const offersQuery = tools.some(t => t.name === 'query_data');
   const offersLibrary = tools.some(t => t.name === 'search_library');
@@ -1024,12 +1262,19 @@ module.exports = async (req, res) => {
   // offered show "file". An older widget sends no 'preview' and gets the
   // lines and tools it was built against, word for word.
   const previews = renders.includes('preview');
+  // The widget keeps a read the user did not ask to see closed under the
+  // answer (RENDER_CAPS 'ondemand', m39); a copy open from before it is sent
+  // such a read as figures, drawn as it always was (presentFor).
+  const keepsOnRequest = renders.includes('ondemand');
   // previews rides on the tool context: a read is cut to the file's first
   // part only for a widget that shows the file itself (runTool).
   // browses: this widget lists folders and files ('browse', m21), so its
   // search_library results also carry the documents found by name alone
   // when no passage matched.
-  const c = { sql, companyCode: authz.companyCode, authz, division, previews, browses: renders.includes('browse'), helpTab };
+  // memo (R1): what this one question has already read (the job lists), so
+  // a second read of them is a copy rather than another round trip. Made
+  // here, for this request only: never shared across questions or logins.
+  const c = { sql, companyCode: authz.companyCode, authz, division, previews, browses: renders.includes('browse'), helpTab, memo: new Map() };
   // What the person narrowed this question to on the Mathis page's map
   // (body.focus). A claim like the division: only on the page itself, only
   // divisions this login holds where a dataset it reads can be narrowed, at
@@ -1302,6 +1547,140 @@ module.exports = async (req, res) => {
   const outOfTime = () => elapsed() >= WALL_BUDGET_MS;
   // The longest model call so far this turn: the estimate for the next one.
   let longestCallMs = 0;
+  // The question's log line (answerLogLine): one record per model call and
+  // per tool read, written once whichever way the question ends.
+  const callLog = [];
+  const toolLog = [];
+  // The question's speed (F1): fast while MATHIS_SPEED is, until one switch
+  // to standard for the rest of the question.
+  const speed = speedForQuestion();
+  // How this question's reads reached the screen (T1), and whether its words
+  // asked to see rows: counts and a yes/no for the log line, never the words.
+  const shownCount = { table: 0, ondemand: 0, check: 0, file: 0 };
+  let logged = false;
+  const logAnswer = (outcome, extra) => {
+    if (logged) return;
+    logged = true;
+    try {
+      console.log(answerLogLine({ threadId, outcome, ms: elapsed(), toolCalls: toolCallsUsed,
+        calls: callLog, tools: toolLog,
+        extra: Object.assign({ speedAsked: speed.asked, shown: shownCount, asksForRows: tools_.asksForRows(message) },
+          speed.held ? { speedHeld: speed.held } : {}, speed.switched ? { speedSwitched: speed.switched } : {}, extra || {}) }));
+    } catch (_) { /* a log line is never worth a lost answer */ }
+  };
+
+  // The badge on the Mathis page's History (sharing PR 5): how many
+  // conversations shared with this person by name are New. Asked now, beside
+  // the first model call, so its SHARED_COUNT_MS cap has long run out by the
+  // time the answer is written and the done frame never waits on it (D1).
+  // Nothing this turn does changes it. Page turns only; never rejects.
+  const sharedUnseenAsk = askedAll ? sharedUnseenFor(sql, authz) : null;
+
+  // One read's result, handled in call order whichever way it ran (R3):
+  // its keys, its time, the library ids it showed, its frame to the
+  // widget and the tool_result block the model is handed.
+  const readResult = (t, keys, r) => {
+    let out = r.out;
+    if (r.err) {
+      console.error(`[mathis] tool ${t.name} threw:`, r.err.message);
+      out = { error: 'That data could not be read just now.' };
+      keys.ownerOnly();
+    } else {
+      // Its keys: `used` when the tool gave them; none, or an empty
+      // list outside share_.USED_EMPTY_OK, is the owner's only.
+      try { keys.took(out); }
+      catch (err) {
+        console.error(`[mathis] tool ${t.name} threw:`, err.message);
+        out = { error: 'That data could not be read just now.' };
+        keys.ownerOnly();
+      }
+    }
+    toolLog.push({ name: String(t.name).slice(0, 40), ms: r.ms });
+
+    // The library ids a library tool showed on this turn: a filing tool
+    // may name one of these by id (PR 1F), and no other. A job file's
+    // read is also a 'library' digest, but its ids are vault ids.
+    if (out && out.digest && out.digest.kind === 'library' && LIBRARY_TOOL_NAMES.has(t.name)) {
+      for (const r of out.digest.results || []) if (Number.isSafeInteger(Number(r.documentId))) seenLibraryIds.add(Number(r.documentId));
+      // Documents a search found by name (a widget that lists them): read
+      // through the same rule, and shown this turn the same way.
+      for (const r of out.digest.names || []) if (Number.isSafeInteger(Number(r.documentId))) seenLibraryIds.add(Number(r.documentId));
+      if (out.digest.document && Number.isSafeInteger(Number(out.digest.document.id))) seenLibraryIds.add(Number(out.digest.document.id));
+    }
+    // Library files a folder's listing or a find by name showed (never a
+    // job document's id: those are vault ids).
+    if (out && out.digest && out.digest.kind === 'browse') {
+      for (const id of browse_.libraryIds(out.digest)) seenLibraryIds.add(id);
+    }
+    if (require('../lib/mathis-plan-tools').NAMES.includes(t.name)) plansReadThisTurn = true;
+    if (out && out.help) {
+      // Help is text, not figures: nothing goes to the browser, because
+      // there is no table to draw and the answer itself is the whole of it.
+      return { type: 'tool_result', tool_use_id: t.id, content: JSON.stringify(out.help) };
+    } else if (out && out.digest) {
+      // How the read reaches the screen (tools_.presentFor, T1): rows the
+      // user asked to see (show "table"), and files and sources they
+      // asked to open, are drawn under the reply; a read the answer was
+      // built from is kept closed under it, opened on request
+      // (`ondemand`, only to a widget that claims it: any other copy
+      // draws it as figures, as before, notes and all); a read only to find
+      // something (show 'check', or a job search that matched nothing)
+      // goes as a lookup, which no widget draws. The model is handed
+      // every result either way. A file the user asked to see (show
+      // "file", a widget that claims 'preview'): its figures say so, and
+      // the widget shows the file itself under the reply. A claim about
+      // the screen, never a permission: the file opens only through its
+      // own read rule.
+      const present = tools_.presentFor(t.name, t.input, out.digest, { previews, ondemand: keepsOnRequest });
+      shownCount[present] = (shownCount[present] || 0) + 1;
+      if (present === 'check') sink.lookup(clientDigest(out.digest));
+      else if (present === 'file') sink.figures({ ...clientDigest(out.digest), present: 'file' });
+      else if (present === 'table') sink.figures(clientDigest(out.digest));
+      else sink.onDemand(clientDigest(out.digest));
+      // A library result reaches the model as facts plus one fenced
+      // OUTSIDE MATERIAL block (libraryForModel): no word of a document
+      // travels outside the fence. A job file's read is the same kind.
+      // A folder's listing or a find by name the same way: every folder,
+      // file and job name, every path and uploader inside the fence
+      // (browseForModel), the facts beside it.
+      const content = out.digest.kind === 'library'
+        ? tools_.libraryForModel(out.digest, outsideCode)
+        : out.digest.kind === 'browse'
+          ? tools_.browseForModel(out.digest, outsideCode)
+          // A plan set's titles, sheet text and review: inside the fence (plansForModel).
+          : out.digest.kind === 'plans'
+            ? tools_.plansForModel(out.digest, outsideCode)
+            : JSON.stringify(modelDigest(out.digest, { documentIds: offersJobFiles }));
+      if (out.digest.kind === 'library' || out.digest.kind === 'plans') keepQuotable(content);
+      return { type: 'tool_result', tool_use_id: t.id, content };
+    } else if (t.name === 'make_document' && out && out.draft) {
+      // A draft made (doc-make.js): its card to a console that claims
+      // 'make' (the only one offered the tool), one line to the model.
+      if (renders.includes('make') && typeof sink.made === 'function') sink.made(out.draft);
+      return { type: 'tool_result', tool_use_id: t.id, content: String(out.modelText || 'Draft made.') };
+    } else {
+      const why = String((out && out.error) || 'No data.');
+      // A job name typed a little wrong (the data engine's correction,
+      // mathis-data/engine.js jobNameCorrection) is the model's to ask
+      // again, not a question the turn could not answer: it stays out of
+      // mathis_gaps, which orders the remaining work by what failed. So
+      // does a file make_document refused (its own words, a limit, the
+      // time): the model's to say or to fix, and its words may carry a
+      // figure the model wrote.
+      if (!JOB_NAME_CORRECTION.test(why) && t.name !== 'make_document') {
+        noteGap(/not available to this user/.test(why) ? 'tool_refused' : 'tool_error',
+          (t.input && t.input.division) || null, why);
+      }
+      return { type: 'tool_result', tool_use_id: t.id, is_error: true, content: why };
+    }
+  };
+  // One read, never throwing: what it returned or what it threw, and how
+  // long it took.
+  const readOnce = async (ctx, t) => {
+    const at = clock.now();
+    try { return { out: await tools_.runTool(ctx, t.name, t.input), ms: clock.now() - at }; }
+    catch (err) { return { err, ms: clock.now() - at }; }
+  };
 
   try {
     for (let call = 0; call < MAX_MODEL_CALLS; call++) {
@@ -1312,15 +1691,17 @@ module.exports = async (req, res) => {
       //
       // Late: past the budget, or this call and the answer call after it
       // would not both fit in the function's limit (see FUNCTION_LIMIT_MS).
-      const late = outOfTime()
+      let late = outOfTime()
         || elapsed() + 2 * longestCallMs >= FUNCTION_LIMIT_MS - SAVE_RESERVE_MS;
       const noMoreTools = (call === MAX_MODEL_CALLS - 1) || toolCallsUsed >= MAX_TOOL_CALLS || late;
       const callStartedAt = clock.now();
+      let callNote = {};
 
-      const stream = await openStream(client, {
+      const callBody = {
         model: MODEL,
         max_tokens: MAX_TOKENS,
-        // Thinking stays ON at every effort — with it disabled, Claude Opus 5
+        // Thinking stays ON at every effort (and on this model it cannot be
+        // turned off at all) — with it disabled, the model before it
         // occasionally writes a tool call into its visible text instead of a
         // tool_use block, which in a loop like this means the call silently
         // never runs and nobody sees an error.
@@ -1340,10 +1721,64 @@ module.exports = async (req, res) => {
         messages,
         tools,
         ...(noMoreTools ? { tool_choice: { type: 'none' } } : {}),
-      });
+      };
+      const stream = await openStream(client, callBody, callNote, speed);
 
-      const turn = await stream_.collectTurn(stream, chunk => { answer += chunk; sink.text(chunk); });
+      // Whether this call has put any text on the user's screen: a fast call
+      // that is refused or breaks before it has is sent once more at standard
+      // speed (F1, step 4 of the ladder); one that already wrote is handled
+      // as it always was, so text is never doubled.
+      let wrote = false;
+      const onText = chunk => { wrote = true; answer += chunk; sink.text(chunk); };
+      let turn = null;
+      let again = null;
+      let broke = null;
+      try {
+        turn = await stream_.collectTurn(stream, onText, { now: clock.now });
+        if (turn.stopReason === 'refusal' && callNote.sentSpeed === 'fast' && !wrote) again = 'refusal';
+      } catch (err) {
+        if (callNote.sentSpeed !== 'fast' || wrote) throw err;
+        again = 'stream';
+        broke = err;
+      }
+      // The time left decides the retry (RL1): the decision above (late,
+      // effort, tool_choice) was made before the failed attempt, which may
+      // have thought for minutes. If not even one more call fits in the
+      // function's limit, there is no retry: a broken stream is today's
+      // error, a refusal today's refused answer.
+      if (again && elapsed() + Math.max(longestCallMs, MIN_CALL_ESTIMATE_MS) >= FUNCTION_LIMIT_MS - SAVE_RESERVE_MS) {
+        if (broke) throw broke;
+        again = null;
+      }
+      if (broke && again) console.error('[mathis] fast call broke before any text, sent again at standard speed:', broke.status || '', broke.message);
+      if (again) {
+        const u0 = (turn && turn.usage) || stream_.newUsage();
+        callLog.push({ usage: u0, ms: clock.now() - callStartedAt, stop: again === 'refusal' ? 'refusal' : 'error',
+          firstMs: u0.firstEventAt == null ? null : u0.firstEventAt - callStartedAt, dropped: callNote.dropped || null,
+          sentSpeed: 'fast', switched: callNote.switched || null });
+        // A refusal or a broken stream says nothing about the fast limit: no
+        // hold for later questions, only this one stays standard.
+        speed.now = 'standard';
+        speed.switched = speed.switched || `fast refused: ${again}`;
+        callNote = { switched: `fast refused: ${again}` };
+        // Late again, counting the failed attempt as the longest call: the
+        // retry is then the last call, as a late call is (effort low,
+        // tool_choice none), and the loop stops after it. Otherwise it is
+        // the same call, byte for byte apart from speed.
+        const lateNow = outOfTime()
+          || elapsed() + 2 * Math.max(longestCallMs, clock.now() - callStartedAt) >= FUNCTION_LIMIT_MS - SAVE_RESERVE_MS;
+        const retryBody = lateNow && !late
+          ? { ...callBody, output_config: { effort: 'low' }, tool_choice: { type: 'none' } }
+          : callBody;
+        if (lateNow) late = true;
+        const retryStream = await openStream(client, retryBody, callNote, speed);
+        turn = await stream_.collectTurn(retryStream, onText, { now: clock.now });
+      }
       longestCallMs = Math.max(longestCallMs, clock.now() - callStartedAt);
+      const usage = turn.usage || stream_.newUsage();
+      callLog.push({ usage, ms: clock.now() - callStartedAt, stop: turn.stopReason,
+        firstMs: usage.firstEventAt == null ? null : usage.firstEventAt - callStartedAt, dropped: callNote.dropped || null,
+        sentSpeed: callNote.sentSpeed || 'standard', switched: callNote.switched || null });
 
       if (turn.stopReason === 'refusal') { refused = true; break; }
       if (turn.stopReason === 'max_tokens') answerTruncated = true;
@@ -1358,6 +1793,17 @@ module.exports = async (req, res) => {
       // several trains the model to stop asking for more than one thing at a
       // time, which is the opposite of what a tool loop is for.
       const results = [];
+      // Whether this round showed a step (a read or a card): only then is
+      // "Working it out" said after it (W1).
+      let steppedThisRound = false;
+      // R3: a round whose every call is a plain read runs its reads at the
+      // same time. Keys, the budget and time checks and the step labels go
+      // first, in call order; the results are handled after, in call order,
+      // and the tool_results keep the tool_use order. A round holding
+      // anything else (a change tool, make_document, a plan tool, a job
+      // file's read, a library document's read) runs one by one, as ever.
+      const together = turn.toolUses.length > 1 && turn.toolUses.every(t => PARALLEL_READS.has(t.name));
+      const pending = [];
       for (const t of turn.toolUses) {
         // This call's keys, under ref d1, d2, … in call order, errors and
         // refusals included.
@@ -1387,6 +1833,7 @@ module.exports = async (req, res) => {
           actionCalls++;
           toolCallsUsed++;
           sink.step('Preparing a change card');
+          steppedThisRound = true;
           let made;
           try {
             made = await actions_.propose({
@@ -1456,6 +1903,7 @@ module.exports = async (req, res) => {
         // it wrote: a division or dataset is named there only when this
         // caller can reach it (stepLabelFor), never one it merely guessed.
         sink.step(tools_.stepLabelFor(scope, authz, t.name, t.input));
+        steppedThisRound = true;
 
         // A job file's read can be slow (a large PDF, a scan to transcribe):
         // it must answer while this call and the answer call after it still
@@ -1465,92 +1913,34 @@ module.exports = async (req, res) => {
         const callCtx = t.name === 'read_job_document'
           ? { ...c, deadlineAt: startedAt + FUNCTION_LIMIT_MS - SAVE_RESERVE_MS - 2 * Math.max(longestCallMs, MIN_CALL_ESTIMATE_MS) }
           : c;
-        let out;
-        try {
-          out = await tools_.runTool(callCtx, t.name, t.input);
-          // Its keys: `used` when the tool gave them; none, or an empty
-          // list outside share_.USED_EMPTY_OK, is the owner's only.
-          keys.took(out);
+        if (together) {
+          // Started now, handled after the loop in call order: its place in
+          // the tool_results is kept. Its results for make_document go in a
+          // list of its own, numbered into the turn's in call order after.
+          const own = Array.isArray(c.turnResults) ? [] : null;
+          pending.push({ t, keys, at: results.length, own, run: readOnce(own ? { ...callCtx, turnResults: own } : callCtx, t) });
+          results.push(null);
+          continue;
         }
-        catch (err) {
-          console.error(`[mathis] tool ${t.name} threw:`, err.message);
-          out = { error: 'That data could not be read just now.' };
-          keys.ownerOnly();
-        }
-
-        // The library ids a library tool showed on this turn: a filing tool
-        // may name one of these by id (PR 1F), and no other. A job file's
-        // read is also a 'library' digest, but its ids are vault ids.
-        if (out && out.digest && out.digest.kind === 'library' && LIBRARY_TOOL_NAMES.has(t.name)) {
-          for (const r of out.digest.results || []) if (Number.isSafeInteger(Number(r.documentId))) seenLibraryIds.add(Number(r.documentId));
-          // Documents a search found by name (a widget that lists them): read
-          // through the same rule, and shown this turn the same way.
-          for (const r of out.digest.names || []) if (Number.isSafeInteger(Number(r.documentId))) seenLibraryIds.add(Number(r.documentId));
-          if (out.digest.document && Number.isSafeInteger(Number(out.digest.document.id))) seenLibraryIds.add(Number(out.digest.document.id));
-        }
-        // Library files a folder's listing or a find by name showed (never a
-        // job document's id: those are vault ids).
-        if (out && out.digest && out.digest.kind === 'browse') {
-          for (const id of browse_.libraryIds(out.digest)) seenLibraryIds.add(id);
-        }
-        if (require('../lib/mathis-plan-tools').NAMES.includes(t.name)) plansReadThisTurn = true;
-        if (out && out.help) {
-          // Help is text, not figures: nothing goes to the browser, because
-          // there is no table to draw and the answer itself is the whole of it.
-          results.push({ type: 'tool_result', tool_use_id: t.id, content: JSON.stringify(out.help) });
-        } else if (out && out.digest) {
-          // What the read was for (tools_.showFor): an answer is drawn under
-          // the reply; a read only to find something (show 'check', or a job
-          // search that matched nothing) goes to the browser as a lookup,
-          // which no widget draws. The model is handed every result either way.
-          // A file the user asked to see (show "file", a widget that claims
-          // 'preview'): its figures say so, and the widget shows the file
-          // itself under the reply. A claim about the screen, never a
-          // permission: the file opens only through its own read rule.
-          if (tools_.showFor(t.name, t.input, out.digest) === 'check') sink.lookup(clientDigest(out.digest));
-          else if (previews && tools_.wantsFile(t.name, t.input)) sink.figures({ ...clientDigest(out.digest), present: 'file' });
-          else sink.figures(clientDigest(out.digest));
-          // A library result reaches the model as facts plus one fenced
-          // OUTSIDE MATERIAL block (libraryForModel): no word of a document
-          // travels outside the fence. A job file's read is the same kind.
-          // A folder's listing or a find by name the same way: every folder,
-          // file and job name, every path and uploader inside the fence
-          // (browseForModel), the facts beside it.
-          const content = out.digest.kind === 'library'
-            ? tools_.libraryForModel(out.digest, outsideCode)
-            : out.digest.kind === 'browse'
-              ? tools_.browseForModel(out.digest, outsideCode)
-              // A plan set's titles, sheet text and review: inside the fence (plansForModel).
-              : out.digest.kind === 'plans'
-                ? tools_.plansForModel(out.digest, outsideCode)
-                : JSON.stringify(modelDigest(out.digest, { documentIds: offersJobFiles }));
-          if (out.digest.kind === 'library' || out.digest.kind === 'plans') keepQuotable(content);
-          results.push({ type: 'tool_result', tool_use_id: t.id, content });
-        } else if (t.name === 'make_document' && out && out.draft) {
-          // A draft made (doc-make.js): its card to a console that claims
-          // 'make' (the only one offered the tool), one line to the model.
-          if (renders.includes('make') && typeof sink.made === 'function') sink.made(out.draft);
-          results.push({ type: 'tool_result', tool_use_id: t.id, content: String(out.modelText || 'Draft made.') });
-        } else {
-          const why = String((out && out.error) || 'No data.');
-          // A job name typed a little wrong (the data engine's correction,
-          // mathis-data/engine.js jobNameCorrection) is the model's to ask
-          // again, not a question the turn could not answer: it stays out of
-          // mathis_gaps, which orders the remaining work by what failed. So
-          // does a file make_document refused (its own words, a limit, the
-          // time): the model's to say or to fix, and its words may carry a
-          // figure the model wrote.
-          if (!JOB_NAME_CORRECTION.test(why) && t.name !== 'make_document') {
-            noteGap(/not available to this user/.test(why) ? 'tool_refused' : 'tool_error',
-              (t.input && t.input.division) || null, why);
-          }
-          results.push({ type: 'tool_result', tool_use_id: t.id, is_error: true, content: why });
-        }
+        results.push(readResult(t, keys, await readOnce(callCtx, t)));
+      }
+      if (pending.length) {
+        const ran = await Promise.all(pending.map(x => x.run));
+        pending.forEach((x, i) => {
+          if (x.own) for (const e of x.own) c.turnResults.push({ ...e, handle: `q${c.turnResults.length + 1}` });
+          results[x.at] = readResult(x.t, x.keys, ran[i]);
+        });
       }
       messages.push({ role: 'user', content: results });
+      // The reads are done and the next call is writing the answer (or
+      // choosing one more read): said, so the status line does not go on
+      // reading "Reading Jobs…" through the whole of that call. Every
+      // widget already shows a step frame; nothing needs a reload.
+      if (steppedThisRound) sink.step(WORKING_STEP);
     }
   } catch (err) {
     console.error('[mathis] model call failed:', err.status || '', err.message);
+    logAnswer('error', { status: Number(err && err.status) || null });
     if (err && err.status === 429) return sink.error('Mathis is busy right now — try again in a moment.', 429);
     return sink.error('Mathis could not answer that just now.', 502);
   }
@@ -1559,10 +1949,16 @@ module.exports = async (req, res) => {
     answer = "I can't answer that one. Try rephrasing it as a question about this division's jobs or figures.";
     sink.text(answer);
   } else if (!answer.trim()) {
+    logAnswer('empty');
     return sink.error('Mathis returned an empty answer — try asking again.', 502);
   }
 
-  if (gaps.length) {
+  // After the answer, three things that do not wait on one another run
+  // together (D1): the gap rows, the conversation's write and the tagged
+  // count. The done frame still waits for all three, so the next question
+  // always finds this answer in its history; nothing runs after it.
+  const gapsWritten = (async () => {
+    if (!gaps.length) return;
     try {
       for (const g of gaps) {
         await sql`
@@ -1574,7 +1970,9 @@ module.exports = async (req, res) => {
       // A log that cannot be written is not a reason to lose an answer.
       console.error('[mathis] gap log failed:', err.message);
     }
-  }
+  })();
+  // Read again only where there were some: this turn may have opened one.
+  const taggedAsk = taggedUnseen > 0 ? taggedOf() : Promise.resolve(0);
 
   // Persisted after the fact so a failed turn does not leave a question in the
   // history with no answer under it. An attachment is kept as its title only —
@@ -1583,47 +1981,50 @@ module.exports = async (req, res) => {
   const storedQuestion = attachments.length
     ? `${message}\n${attachments.map(tools_.attachmentNote).join('\n')}`
     : message;
-  if (threadId && threadOwned) {
-    // The rest of the turn's keys (../lib/mathis-share.js): the question's
-    // attachments (ref a), division names in Mathis's own words in the
-    // answer (scan: the question is the asker's words and is not scanned,
-    // and what the answer quoted from its documents and plan sheets is left
-    // out, share_.ownWords), the change cards' lines in the context (act),
-    // the focus and the page's job (ctx), and the earlier answers it was
-    // given (inh).
-    ledger.attachments(attachments);
-    // docs8 D: a saved made file attached brings what it was made from (keys that cannot be read: owner only).
-    const madeAtt = attachments.filter(a => Array.isArray(a && a.madeKeys))
-      .flatMap(a => (a.madeKeys.length ? a.madeKeys : [share_.onlyKey(authz.userId)]));
-    if (madeAtt.length) ledger.call().took({ used: madeAtt });
-    ledger.scan('a', answer, quotable);
-    const needsSent = Boolean(openNeeds && actionTools.length && openNeeds.card && openNeeds.card.needs);
-    // docs8 A: the files line names this login's own divisions and levels.
-    ledger.act(Boolean(actionStatus.length || needsSent || filesLines.length),
-      (actionStatus.length ? actionCards : []).concat(needsSent ? [openNeeds.card] : []));
-    ledger.context({ focusDivisions: focusNames.length && focus ? focus.divisions : [], pageDivision: pcJob ? division : null });
-    ledger.inherit(replayedAnswerIds);
-    // A follow-up: thr:<shared one> and every key of what the model was given of it.
-    if (seeded) ledger.seed(seed.threadId, seed.keys);
-    // D11: which library files the question carried (attachment_ids), so a
-    // later "the one I sent earlier" is read again by id, and through the
-    // read rule. Question, answer and keys go in one statement; if it
-    // fails, the pair alone, untracked; if that fails too, it is logged and
-    // the answer has still been shown.
-    try {
-      const tracked = share_.tracksHere();
-      await share_.writeTurn(sql, {
-        threadId, companyCode: authz.companyCode, userId: authz.userId,
-        question: storedQuestion, answer, division: wholeCompany ? 'all' : division,
-        attachmentIds: attachments.map(a => Number(a.id)),
-        tracked, records: ledger.records({ tracked }), accessMark: share_.accessMark(authz),
-        // Never stored without its keys (no fallback).
-        ...(seeded ? { seeded: true } : {}),
-      });
-    } catch (err) {
-      console.error('[mathis] history write failed:', err.message);
+  const turnWritten = (async () => {
+    if (threadId && threadOwned) {
+      // The rest of the turn's keys (../lib/mathis-share.js): the question's
+      // attachments (ref a), division names in Mathis's own words in the
+      // answer (scan: the question is the asker's words and is not scanned,
+      // and what the answer quoted from its documents and plan sheets is left
+      // out, share_.ownWords), the change cards' lines in the context (act),
+      // the focus and the page's job (ctx), and the earlier answers it was
+      // given (inh).
+      ledger.attachments(attachments);
+      // docs8 D: a saved made file attached brings what it was made from (keys that cannot be read: owner only).
+      const madeAtt = attachments.filter(a => Array.isArray(a && a.madeKeys))
+        .flatMap(a => (a.madeKeys.length ? a.madeKeys : [share_.onlyKey(authz.userId)]));
+      if (madeAtt.length) ledger.call().took({ used: madeAtt });
+      ledger.scan('a', answer, quotable);
+      const needsSent = Boolean(openNeeds && actionTools.length && openNeeds.card && openNeeds.card.needs);
+      // docs8 A: the files line names this login's own divisions and levels.
+      ledger.act(Boolean(actionStatus.length || needsSent || filesLines.length),
+        (actionStatus.length ? actionCards : []).concat(needsSent ? [openNeeds.card] : []));
+      ledger.context({ focusDivisions: focusNames.length && focus ? focus.divisions : [], pageDivision: pcJob ? division : null });
+      ledger.inherit(replayedAnswerIds);
+      // A follow-up: thr:<shared one> and every key of what the model was given of it.
+      if (seeded) ledger.seed(seed.threadId, seed.keys);
+      // D11: which library files the question carried (attachment_ids), so a
+      // later "the one I sent earlier" is read again by id, and through the
+      // read rule. Question, answer and keys go in one statement; if it
+      // fails, the pair alone, untracked; if that fails too, it is logged and
+      // the answer has still been shown.
+      try {
+        const tracked = share_.tracksHere();
+        await share_.writeTurn(sql, {
+          threadId, companyCode: authz.companyCode, userId: authz.userId,
+          question: storedQuestion, answer, division: wholeCompany ? 'all' : division,
+          attachmentIds: attachments.map(a => Number(a.id)),
+          tracked, records: ledger.records({ tracked }), accessMark: share_.accessMark(authz),
+          // Never stored without its keys (no fallback).
+          ...(seeded ? { seeded: true } : {}),
+        });
+      } catch (err) {
+        console.error('[mathis] history write failed:', err.message);
+      }
     }
-  }
+  })();
+  const [, , taggedNow] = await Promise.all([gapsWritten, turnWritten, taggedAsk]);
 
   // The kept focus, beside the stored question (by its thread), for reading
   // feedback on narrowed answers later. Keys only: never the question text.
@@ -1636,12 +2037,12 @@ module.exports = async (req, res) => {
 
   // The badge on the Mathis page's History (sharing PR 5): a page turn's
   // done frame says how many conversations shared with this person by name
-  // are New. Not read at all when time is short; left out when it cannot be
-  // had in time (sharedUnseenFor). The division panels never get it.
-  const sharedUnseen = askedAll && !outOfTime() ? await sharedUnseenFor(sql, authz) : undefined;
+  // are New. Asked beside the first model call (sharedUnseenAsk); left out
+  // when time is short or it could not be had in time (sharedUnseenFor).
+  // The division panels never get it.
+  const sharedUnseen = sharedUnseenAsk && !outOfTime() ? await sharedUnseenAsk : undefined;
 
-  // Read again only where there were some: this turn may have opened one.
-  const taggedNow = taggedUnseen > 0 ? await taggedOf() : 0;
+  logAnswer(refused ? 'refused' : 'answered');
   return sink.done({
     threadId,
     // Only when true, so a done frame is unchanged for every ordinary turn.
@@ -1667,6 +2068,7 @@ module.exports.DAILY_TURN_CAP    = DAILY_TURN_CAP;
 module.exports.MAX_MESSAGE_CHARS = MAX_MESSAGE_CHARS;
 module.exports.MAX_MODEL_CALLS   = MAX_MODEL_CALLS;
 module.exports.MAX_TOOL_CALLS    = MAX_TOOL_CALLS;
+module.exports.PARALLEL_READS    = PARALLEL_READS;
 module.exports.WALL_BUDGET_MS    = WALL_BUDGET_MS;
 module.exports.FUNCTION_LIMIT_MS = FUNCTION_LIMIT_MS;
 module.exports.SAVE_RESERVE_MS   = SAVE_RESERVE_MS;
@@ -1677,3 +2079,10 @@ module.exports.modelDigest       = modelDigest;
 module.exports.MIN_CALL_ESTIMATE_MS = MIN_CALL_ESTIMATE_MS;
 module.exports.SHARED_COUNT_MS   = SHARED_COUNT_MS;
 module.exports.filesLine         = filesLine;
+module.exports.answerLogLine     = answerLogLine;
+module.exports.withToolsBreakpoint = withToolsBreakpoint;
+module.exports.MATHIS_SPEED      = MATHIS_SPEED;
+module.exports.speedHold         = speedHold;
+module.exports.namesSpeed        = namesSpeed;
+module.exports.maySpeakOfSpeed   = maySpeakOfSpeed;
+module.exports.WORKING_STEP      = WORKING_STEP;

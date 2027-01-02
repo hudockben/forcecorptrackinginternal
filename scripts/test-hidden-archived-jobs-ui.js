@@ -342,6 +342,8 @@ async function seedCameBack() {
     await seedHidden();
     await page.evaluate(() => { window.__hit = undefined; });
     await page.click('#addUserBtn');
+    // Manage System asks the server first (SF-010): the window opens once it answers.
+    await page.waitForFunction(() => document.getElementById('userModalBackdrop').classList.contains('open'), { timeout: 8000 }).catch(() => {});
     await page.waitForFunction(() => !document.getElementById('dcAlert').hidden, { timeout: 8000 }).catch(() => {});
     let a = await alertState(page);
     ok('it names the jobs found', !a.hidden && a.text.startsWith('Data check: 2 Paving or Kiewit jobs are archived where no page can show or restore them.'), a);
@@ -430,6 +432,8 @@ async function seedCameBack() {
       await page.click('.modal-close');
       const before = calls.hidden;
       await page.click('#addUserBtn');
+      // Manage System asks the server first (SF-010): the window opens once it answers.
+      await page.waitForFunction(() => document.getElementById('userModalBackdrop').classList.contains('open'), { timeout: 8000 }).catch(() => {});
       await page.waitForFunction(() => document.getElementById('dcAlert').hidden, { timeout: 8000 }).catch(() => {});
       await sleep(400);
       ok(`answered ${how === 'empty' ? '{}' : how}: nothing above the tabs`, calls.hidden > before && await page.$eval('#dcAlert', el => el.hidden), calls.hidden - before);
@@ -448,6 +452,8 @@ async function seedCameBack() {
     answer.hidden = 500; answer.back = 'real';
     await page.click('.modal-close');
     await page.click('#addUserBtn');
+    // Manage System asks the server first (SF-010): the window opens once it answers.
+    await page.waitForFunction(() => document.getElementById('userModalBackdrop').classList.contains('open'), { timeout: 8000 }).catch(() => {});
     // Until the new answers are in, the line shows the last ones: wait for these.
     await page.waitForFunction(() => /came back/.test(document.getElementById('dcAlertText').innerText)
       && !/Paving or Kiewit/.test(document.getElementById('dcAlertText').innerText), { timeout: 8000 }).catch(() => {});
@@ -463,6 +469,8 @@ async function seedCameBack() {
     answer.hidden = 'real'; answer.back = 500; delay.back = 700;
     await page.click('.modal-close');
     await page.click('#addUserBtn');
+    // Manage System asks the server first (SF-010): the window opens once it answers.
+    await page.waitForFunction(() => document.getElementById('userModalBackdrop').classList.contains('open'), { timeout: 8000 }).catch(() => {});
     await page.waitForFunction(() => /Paving or Kiewit/.test(document.getElementById('dcAlertText').innerText)
       && !/came back/.test(document.getElementById('dcAlertText').innerText), { timeout: 8000 }).catch(() => {});
     a = await alertState(page);
@@ -489,6 +497,8 @@ async function seedCameBack() {
     delay.hidden = 3000; answered.hidden = 0;
     const t0 = Date.now();
     await slow.click('#addUserBtn');
+    // Manage System asks the server first (SF-010): the window opens once it answers.
+    await slow.waitForFunction(() => document.getElementById('userModalBackdrop').classList.contains('open'), { timeout: 8000 }).catch(() => {});
     await slow.waitForFunction(() => /came back/.test(document.getElementById('dcAlertText').innerText), { timeout: 8000 }).catch(() => {});
     const took = Date.now() - t0, hiddenIn = answered.hidden;
     ok('the other check’s line is up as soon as it answers, while this one is still held back', took < 2000 && hiddenIn === 0, { took, hiddenIn });
@@ -505,6 +515,8 @@ async function seedCameBack() {
     await tz.waitForFunction(() => typeof openUserModal === 'function', { timeout: 8000 }).catch(() => {});
     answer.hidden = 'nodivs';
     await tz.click('#addUserBtn');
+    // Manage System asks the server first (SF-010): the window opens once it answers.
+    await tz.waitForFunction(() => document.getElementById('userModalBackdrop').classList.contains('open'), { timeout: 8000 }).catch(() => {});
     await tz.evaluate(() => switchUserSubTab('datacheck'));
     await tz.waitForFunction(() => /^Not checked/.test((document.getElementById('dc-hidden-answer') || {}).innerText || ''), { timeout: 8000 }).catch(() => {});
     const nd = await hiddenAnswer(tz);

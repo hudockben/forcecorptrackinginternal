@@ -173,12 +173,13 @@ function fromProcurementPolicy(authz, division) {
   return p;
 }
 
-/** Its Undo deletes the order: level 3 and up (PR 1's po.delete, canManage). */
+/** Its Undo deletes the order: level 3 and up in Turf itself (PR 1's po.delete, canDeleteOrder: never through central purchasing). */
 function fromProcurementUndoPolicy(authz, division) {
   const p = editPolicy(authz, division);
   if (!p.ok) return p;
   const del = policy.allowed(authz, 'po.delete', DIVISION);
-  if (!del.ok) return { ok: false, tier: p.tier, reason: del.reason };
+  // `central` carried, so its Undo note names the reason (execute.js noUndoAtLevelFor).
+  if (!del.ok) return { ok: false, tier: p.tier, reason: del.reason, ...(del.central ? { central: true } : {}) };
   return p;
 }
 

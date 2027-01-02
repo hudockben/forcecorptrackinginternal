@@ -561,7 +561,7 @@ module.exports = async (req, res) => {
       : Object.assign(keptAfter ? normalize(lineAfter) : Object.assign({}, item),
         { unit_cost: keptAfter ? (safeFloat(lineAfter.unit_cost ?? lineAfter.unitCost) ?? 0) : 0 });
     if (mirrorsToNormalized) try {
-      await sql`
+      const mirroredRow = await sql`
         INSERT INTO bid_items (
           id, project_id, company_code, cost_code, sub_code, description,
           quantity, unit, unit_cost, status, start_date, target_date,
@@ -586,7 +586,18 @@ module.exports = async (req, res) => {
           is_complete   = EXCLUDED.is_complete,
           change_orders = EXCLUDED.change_orders,
           updated_at    = NOW()
+        -- The key is the line id alone, across companies: another company's
+        -- line with this id is never written over (it took these values and
+        -- kept its company, so that company's pages showed them). The line
+        -- is in this job's record above, which is what this company reads.
+        WHERE bid_items.company_code = EXCLUDED.company_code
+        RETURNING id
       `;
+      // Nothing handed back is the WHERE above refusing it: only logged, so
+      // asked of nothing further.
+      if (Array.isArray(mirroredRow) && !mirroredRow.length) {
+        console.warn(`[bid-items] left bidItem=${item.id} of project=${projectId} out of company=${companyCode}'s mirror: another company's line holds that id`);
+      }
     } catch (mirrorErr) {
       // Non-fatal — the blob was updated, and the blob is what the app
       // reads. Log with identifiers so the divergence is traceable; the

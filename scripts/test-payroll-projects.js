@@ -51,12 +51,12 @@ const near = (a, b) => Math.abs(Number(a) - Number(b)) < 0.005;
 // Restating any of this here would test a copy of the rule rather than the rule.
 const FNS = [
   'escapeHtml', 'prettyDiv', 'prettyOff', 'prettyDateShort',
-  'isOffSiteHaul', 'offSiteHaulWork', 'haulWorkHours',
+  'isOffSiteHaul', 'offSiteHaulWork', 'prevailingWorkHours', 'haulWorkHours',
   // What a time-off entry pays. buildReportModel counts approved leave
   // through this, so the vacation day below is priced by the page's own rule.
   'timeOffPayHours', 'leaveHoursOf',
   'weekStartOf', 'weekEndOf', 'stampKey', 'compareIds', 'byEntryOrder', 'weeklyOvertime',
-  'buildReportModel', 'projectKeyOf', 'buildProjectsModel',
+  'buildReportModel', 'projectKeyOf', 'splitPartsOf', 'buildProjectsModel',
   'projRoomTitle', 'projEmployeeRowHtml', 'projColumnsHtml', 'projBlockHtml',
   'projBarsHtml', 'projChartHtml',
   // The crew capacity board — what replaced the second bar chart

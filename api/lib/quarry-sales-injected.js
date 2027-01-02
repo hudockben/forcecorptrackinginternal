@@ -31,11 +31,17 @@ const QUARRY_SALES_BLOB = 'fct_quarry_sales';
 /**
  * The columns the office owns on a row the field owns.
  *
- * An injected sale renders locked in Sales Tracking — everything the form
- * asked for is the submitter's — except the price, which the office fills in
- * and which the form never collects. Re-injection preserves it and a tab save
- * may overwrite it; the same list governs both, because the two drifting apart
- * is how an office edit survives one path and not the other.
+ * The price is the one column a tab save may write on an injected sale.
+ * Re-injection preserves it and a tab save may overwrite it; the same list
+ * governs both, because the two drifting apart is how an office edit survives
+ * one path and not the other.
+ *
+ * The office may correct the rest of the row too — customer, pit, product,
+ * tons — but not with a save of the whole tab: that carries every other form
+ * sale as the page read it, and a tab left open would put back what a
+ * colleague had just corrected. Those go one sale at a time through
+ * api/quarry-sales-submissions.js (?action=correct), so this list stays as
+ * short as it is.
  */
 const SALES_TAB_FIELDS = ['pricePerTon'];
 

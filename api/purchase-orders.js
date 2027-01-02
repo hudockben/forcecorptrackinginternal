@@ -66,6 +66,7 @@ const {
   requireDivision,
   normalizeDivision,
   canAccessPODivision,
+  hasDivisionAccess,
   capabilities,
   poCapabilities,
   PO_SOURCE_DIVISIONS,
@@ -74,6 +75,8 @@ const {
 } = require('./lib/auth');
 const crypto = require('crypto');
 const poSync = require('./lib/po-sync');
+// An order kept below level 3: its deliveries' cost rows stay (SFX-8).
+const poKept = require('./lib/po-kept-rows');
 const { numeric } = require('./lib/numeric');
 const { pageRev } = require('./lib/page-rev');
 
@@ -205,6 +208,100 @@ function mathisKnobs(req) {
   return out;
 }
 
+// Each list's name as the Purchase Orders page shows it.
+const PO_LIST_LABEL = Object.freeze({
+  turf: 'Turf Management', paving: 'Paving', kiewit: 'Kiewit Pinetree', mansio: 'Kiewit Mansio',
+  quarry: 'Quarry', purchase_orders: 'General',
+});
+
+/**
+ * What a refused order delete (or restore) tells the caller, in the words a
+ * page shows in its toast after "Could not delete PO-0042: ". Central
+ * purchasing — it may change the order (canManage, through Purchasing) but
+ * not delete it — is told that plainly, and that the order is kept.
+ */
+function _orderRefusal(caps, division, verb) {
+  const list = PO_LIST_LABEL[division] || division;
+  const where = division === PO_GENERAL_DIVISION ? 'Purchasing' : list;
+  const doing = verb === 'restore' ? 'Restoring' : 'Deleting';
+  const takes = `${doing} a ${list} order takes level 3 or admin in ${where}.`;
+  if (caps && caps.canManage) {
+    return verb === 'restore'
+      ? `${takes} Your Purchasing level can change ${list} orders but not restore one.`
+      : `${takes} Your Purchasing level can change the order but not delete it, so it is kept.`;
+  }
+  return takes;
+}
+
+/**
+ * What a refused move of an order from `from` into General tells the caller,
+ * in the words the Purchase Orders page shows after "Could not move PO-0042
+ * to General: ". "Your Purchasing level" where the login reaches that
+ * division's orders only through its Purchasing role, else "Your level".
+ */
+function _moveRefusalText(payload, from) {
+  const list = PO_LIST_LABEL[from] || from;
+  // The login's own role there (capabilities alone reads the flat role for a
+  // division the login holds no role in), as poCapabilities reads it.
+  const own = hasDivisionAccess(payload, from) && capabilities(payload, from).canUpload;
+  const who = own ? 'Your level' : 'Your Purchasing level';
+  // "to General", not "out of": a move to another division is still theirs.
+  return `Moving a ${list} order to General takes level 3 or admin in ${list}. `
+    + `${who} can change the order but not move it to General.`;
+}
+
+/**
+ * Answer a move into General the caller may not make (see the POST). Nothing
+ * is written: the order stays in `from`, with its job cost rows.
+ *
+ * The Purchase Orders page since this rule (it sends `putBackOnRefusal`) and a
+ * Mathis card are answered 403 with the reason (`detail`) and `moveRefused`:
+ * the division the order stays in and the order as stored there, so the page
+ * puts its copy back where it is, says why, and saves anything else it owed.
+ *
+ * Anything else — above all a Purchase Orders page still open on a build from
+ * before the rule, which still offers General — is answered as a save of an
+ * order somebody moved elsewhere meanwhile: { ok: true, moved: true, division:
+ * <from> }, with `refused` and `detail` for a reader that knows them. That is
+ * the one answer such a page puts the order back on: it lets its copy go and
+ * reads the lists again at once, which shows the order where it is stored,
+ * with no reload. A 403 would leave it showing the order in General and
+ * retrying the move, refused again, on every poll — the reason the "deleted
+ * stays deleted" answers below are given as landed too. Such a page drops
+ * what it sent with the order (a title typed just before choosing General),
+ * so that is kept in the reject log, as the order gate keeps a save of an
+ * order moved elsewhere meanwhile.
+ */
+async function _refuseMoveToGeneral(req, res, { sql, companyCode, payload, from, orderId, po, mathis }) {
+  const detail = _moveRefusalText(payload, from);
+  let stored = null;
+  try { stored = await poSync.findPOInDivision(sql, companyCode, from, orderId); }
+  catch (err) { console.error('[purchase-orders] could not read the order a refused move leaves in place:', err.message); }
+  console.warn(`[purchase-orders] refused a move of order ${_logText(orderId, 80)} from ${from} to General`
+    + ` by ${_logText(payload.username, 60)} (company ${_logText(companyCode, 20)})`);
+  const body = req.body || {};
+  if (mathis || body.putBackOnRefusal === true) {
+    return res.status(403).json({
+      error: 'You do not have permission to move this order to General',
+      detail,
+      moveRefused: { division: from, poNumber: stored ? (stored.po_number || null) : null, purchaseOrder: stored },
+    });
+  }
+  // Not stored, and let go by the page: kept for whoever puts it back by
+  // hand. Filed, as the order gate files its 'moved' answer, under the list
+  // the save was sent to (scope: General), so the restore card of the
+  // division the order stays in never counts it as an edit made after a
+  // delete there; and under that division for its change log, whose
+  // administrators own the order. logRejects never throws.
+  await poSync.logRejects(sql, companyCode, [{
+    kind: poSync.TOMB_PO, scope: PO_GENERAL_DIVISION, record_id: orderId, division: from, answer: 'moved',
+    userId: payload.userId, username: payload.username, via: 'po-save',
+    payload: po && typeof po === 'object' ? JSON.parse(JSON.stringify(po)) : null,
+  }]);
+  return res.json({ ok: true, moved: true, division: from, poNumber: stored ? (stored.po_number || null) : null,
+    refused: true, detail });
+}
+
 /** Text for a log line: one line, capped. */
 function _logText(v, max) {
   return String(v == null ? '' : v).replace(/[\r\n\t]+/g, ' ').slice(0, max);
@@ -273,9 +370,11 @@ module.exports = async (req, res) => {
       }
 
       const poIds = poRows.map(r => r.id);
+      // This company's deliveries only: an order id is one key across
+      // companies, so another company's delivery rows can carry one of these.
       const dlRows = await sql`
         SELECT * FROM po_deliveries
-        WHERE  po_id = ANY(${poIds})
+        WHERE  po_id = ANY(${poIds}) AND company_code = ${companyCode}
         ORDER  BY po_id, created_at ASC
       `;
 
@@ -347,8 +446,9 @@ module.exports = async (req, res) => {
       // named in `keptOrders`. That covers a tab still open on a build from
       // before the ✕ was hidden at level 2, whose ✕ deleted through this save,
       // and a hand-made request. As the gate above, it is the division's own
-      // role that counts: central purchasing deletes on the Purchase Orders
-      // page, one order at a time (DELETE, below).
+      // role that counts — the same rule as the DELETE below (canDeleteOrder):
+      // central purchasing deletes no division's orders, and deletes General
+      // orders on the Purchase Orders page, one at a time.
       const mayRemoveOrders = capabilities(payload, division).canManage === true;
       const body = req.body || {};
       const { purchaseOrders } = body;
@@ -1030,6 +1130,22 @@ module.exports = async (req, res) => {
           }
         }
 
+        // A delivery's row kept for this login after its old tab's refused
+        // order delete (api/lib/po-kept-rows.js), that this save moves the
+        // delivery off: to another job, or onto another row. The page deletes
+        // the old row beside this save, and a delete of it kept there left it
+        // on the old job with nothing naming it, charged there and on the new
+        // job both. It goes with this save's superseded rows instead.
+        {
+          const keptFor = poKept.keptLogin(payload, division);
+          if (keptFor && stored.length) {
+            const have = new Set(supersededRows.map(r => r && String(r.rowId)));
+            for (const r of await poKept.keptRowsLeft(sql, { companyCode, division, username: keptFor, stored, toWrite })) {
+              if (!have.has(r.rowId)) { supersededRows.push(r); have.add(r.rowId); }
+            }
+          }
+        }
+
         // Every order's Daily Tracking lines are re-derived from the job rows
         // before anything is stored — see "Deliveries recorded from Daily
         // Tracking" in api/lib/po-sync.js. A tab's copy is often a minute behind:
@@ -1212,6 +1328,21 @@ module.exports = async (req, res) => {
             + `, page build ${pageRev(req)}`);
         } catch { /* a log line */ }
       }
+      // The tab that sent it may be one still drawing the order's ✕ at level
+      // 2 (opened before it was hidden), whose delete also sends a DELETE of
+      // each delivery's cost row, at the same moment as this save. Those rows
+      // stay on the job: each is marked kept for this login now, so a row
+      // delete landing after this is not done, and one that landed before is
+      // put back below (api/lib/po-kept-rows.js). Only orders the save named
+      // as deleted (every page build since November names them), not one it
+      // merely left out.
+      const namedKept = refusedDeletes.filter(p => askedDeleted.has(String(p.id)));
+      const keptBy = namedKept.length ? poKept.keptLogin(payload, division) : null;
+      if (keptBy) {
+        const keptNow = new Map(toWrite.filter(p => p && p.id).map(p => [String(p.id), p]));
+        await poKept.markKept(sql, { companyCode, division, username: keptBy,
+          orders: namedKept.map(p => keptNow.get(String(p.id))).filter(Boolean) });
+      }
 
       // What the tab changed, written to the job rows from the order as stored
       // — see writeTabRows. The tab no longer PUTs those rows whole from its
@@ -1313,6 +1444,15 @@ module.exports = async (req, res) => {
       try { await _syncPOs(sql, companyCode, division, toWrite, { by: payload.username, via: putVia }); }
       catch (err) { console.error('[purchase-orders] normalize failed:', err.message); }
 
+      // The kept orders' cost rows this login's row deletes took before the
+      // marks above: put back, each linked to its delivery again (see
+      // api/lib/po-kept-rows.js for when). Written after this save, so the
+      // list the tab is sent and its version are the ones that wrote them.
+      const kept = keptBy
+        ? await poKept.settleKept(sql, { companyCode, division, username: keptBy, orderIds: namedKept.map(p => String(p.id)) })
+        : null;
+      const finalList = kept && kept.list ? kept.list : toWrite;
+
       if (rowsFailed) {
         return res.status(500).json({
           error: 'Saved, but the job\'s cost rows were not updated. It will be retried.',
@@ -1340,11 +1480,11 @@ module.exports = async (req, res) => {
       const droppedLines = gated ? gated.lines.length : 0;
       const mergedOrders = toWrite.length - (purchaseOrders.length - droppedOrders);
       const orders = newProtocol
-        ? toWrite.filter(po => po && po.id && sentById.get(String(po.id)) !== JSON.stringify(po))
+        ? finalList.filter(po => po && po.id && sentById.get(String(po.id)) !== JSON.stringify(po))
         : undefined;
       return res.json({
         ok: true,
-        updatedAt: written.length ? written[0].updated_at : null,
+        updatedAt: kept && kept.list && kept.updatedAt ? kept.updatedAt : (written.length ? written[0].updated_at : null),
         // Kept fields count too: a tab told nothing was merged adopts this
         // version, its next save skips the merge, and its stale copy of those
         // fields goes straight back out.
@@ -1378,6 +1518,9 @@ module.exports = async (req, res) => {
           id: String(p.id), po_number: p.po_number || '',
           reason: 'Deleting an order takes level 3 or admin in this division.',
         })) } : {}),
+        // Their cost rows put back on the job (above): an open page takes
+        // them back with its next read of the rows.
+        ...(kept && kept.restoredRowIds.length ? { restoredRowIds: kept.restoredRowIds } : {}),
       });
     }
 
@@ -1497,12 +1640,31 @@ module.exports = async (req, res) => {
       if (from && from !== division && !poCapabilities(payload, from).canUpload) {
         return res.status(403).json({ error: 'You do not have permission to change the purchase orders of the division this order is moving from' });
       }
+      // A move OUT of a division INTO General takes the order off that
+      // division's list, and its job cost rows with it, into purchasing's own
+      // list, where Purchasing level 3 and admin delete it. So it takes what
+      // deleting the order where it is takes (canDeleteOrder): level 3 or admin
+      // in that division itself — the owner's call (2027-01-01): central
+      // purchasing cannot take a division's order away, whether by a delete or
+      // by a move to General and a delete there. Moves between two divisions
+      // and out of General into a division keep the rule above. Nothing is
+      // written; see _refuseMoveToGeneral for what the caller is answered.
+      if (from && from !== division && division === PO_GENERAL_DIVISION && from !== PO_GENERAL_DIVISION) {
+        const srcCaps = poCapabilities(payload, from);
+        if (!srcCaps.canDeleteOrder) {
+          return _refuseMoveToGeneral(req, res, { sql, companyCode, payload, from, orderId: String(po.id), po, mathis: Boolean(knobs) });
+        }
+      }
 
       // Restoring a deleted order takes the right to delete one (the DELETE's
-      // canManage, below), whoever deleted it; a delivery, the right to change
-      // the order, which this POST already checked.
-      if (knobs && knobs.restore && knobs.restore.order && !poCapabilities(payload, division).canManage) {
-        return res.status(403).json({ error: 'You do not have permission to restore purchase orders' });
+      // canDeleteOrder, below), whoever deleted it; a delivery, the right to
+      // change the order, which this POST already checked.
+      if (knobs && knobs.restore && knobs.restore.order) {
+        const resCaps = poCapabilities(payload, division);
+        if (!resCaps.canDeleteOrder) {
+          return res.status(403).json({ error: 'You do not have permission to restore purchase orders',
+            detail: _orderRefusal(resCaps, division, 'restore') });
+        }
       }
 
       const result = await poSync.upsertPO(sql, {
@@ -1574,10 +1736,17 @@ module.exports = async (req, res) => {
 
     // ── DELETE (one) ──────────────────────────────────────────────────────
     if (req.method === 'DELETE') {
-      // Deleting an order removes the job's cost rows with it, so this is the
-      // destructive end of the same capability the upsert checks.
-      if (!poCapabilities(payload, division).canManage) {
-        return res.status(403).json({ error: 'You do not have permission to delete purchase orders' });
+      // Deleting an order removes the job's cost rows with it. It takes level 3
+      // or admin in the division the order is in (canDeleteOrder): central
+      // purchasing's level changes a division's orders but no longer deletes
+      // them (the owner's call, 2026-12-30), and Purchasing's own level 3 and
+      // admin still delete General orders. A page still open on a build that
+      // drew the ✕ for central purchasing gets this refusal, says so in its
+      // toast (`detail`) and keeps the order on screen.
+      const delCaps = poCapabilities(payload, division);
+      if (!delCaps.canDeleteOrder) {
+        return res.status(403).json({ error: 'You do not have permission to delete purchase orders',
+          detail: _orderRefusal(delCaps, division, 'delete') });
       }
       const id = String(req.query.id || '').trim();
       if (!id) return res.status(400).json({ error: 'id query param is required' });
@@ -1703,7 +1872,7 @@ async function _syncPOs(sql, companyCode, division, list, tomb) {
     // As in mirrorOnePO: the order's creation stamp where it has one, and the
     // row's own first-written time where it does not.
     const createdAt = poSync.safeTimestamp(po.created_at);
-    await sql`
+    const mirrored = await sql`
       INSERT INTO purchase_orders (
         id, company_code, division, po_num, title, supplier, project_id,
         cost_code, sub_code, status, notes, origin,
@@ -1746,7 +1915,20 @@ async function _syncPOs(sql, companyCode, division, list, tomb) {
         created_at         = COALESCE(${createdAt}::timestamptz, purchase_orders.created_at),
         created_by         = EXCLUDED.created_by,
         splits             = EXCLUDED.splits
+      -- The key is the order id alone, across companies: another company's
+      -- order with this id is never written over (it took this list's values,
+      -- division included, and kept its company). As in po-sync's mirrorOnePO.
+      WHERE purchase_orders.company_code = EXCLUDED.company_code
+      RETURNING id
     `;
+    // Another company's order: this company's deliveries do not go under its
+    // id either. The order is in this division's list, which is what the
+    // page reads.
+    if (Array.isArray(mirrored) && !mirrored.length
+        && ((await sql`SELECT 1 FROM purchase_orders WHERE id = ${po.id} AND company_code <> ${companyCode} LIMIT 1`) || []).length) {
+      console.warn(`[purchase-orders] left order ${po.id} out of ${companyCode}'s mirror: another company's order holds that id`);
+      continue;
+    }
 
     // Bulk-wipe protection for delivery records: only wipe-and-reinsert
     // when we actually have lines to write back. If lines is empty against

@@ -703,16 +703,17 @@ process.on('beforeExit', () => {
     });
   }
 
-  await section('[2] admin: each cell: one set of that field (with what a pick fills in, which the cost row does not take); the cost row as the page maps it', async () => {
+  await section('[2] admin: each cell: one set of that field (with what a pick fills in, which the cost row takes too); the cost row as the page maps it', async () => {
     // INV-0007 with no employee and another job class, so that the employee's
     // pick and what it fills in are changes.
     await q(`UPDATE app_data SET value = jsonb_set(jsonb_set(value, '{0,employee}', '""'), '{0,job_class}', '"Laborer"') WHERE key = $1`, [CO + ':' + INV_KEY]);
     const A = await open('admin');
     // [field, value, box or pick, the set's fields, the entry's stored values, the cost row's]
     // A pick's fill-ins (an employee's job class and rate, a machine's unit
-    // cost) are the entry's: the row keeps its own (the rate and unit cost
-    // typed before), as _syncINVRowField of the name picked leaves it (G7 fix,
-    // money F3: the set names the fields its row takes, rowFields).
+    // cost) go on the entry and, since PR 670 Q3, on its cost row as well: the
+    // set still names the name picked alone (rowFields, G7 fix), and the server
+    // writes what the pick filled in with it. The rate is the list's for the
+    // job (job-a is not prevailing wage: the standard 30).
     const CELLS = [
       ['date', '2026-12-12', 'box', { date: '2026-12-12' }, { date: '2026-12-12' }, { date: '2026-12-12' }],
       ['rate', '25', 'box', { rate: '25' }, { rate: '25' }, { rate: 25 }],
@@ -725,11 +726,11 @@ process.on('beforeExit', () => {
       ['units_purchased', '7', 'box', { units_purchased: '7' }, { units_purchased: '7' }, { units: 7, mc: 70 }],
       ['unit_cost', '12', 'box', { unit_cost: '12' }, { unit_cost: '12' }, { uc: 12, mc: 84 }],
       ['employee', 'Test Driver One', 'pick', { employee: 'Test Driver One', job_class: 'Trucking', rate: '30' },
-        { employee: 'Test Driver One', job_class: 'Trucking', rate: '30' }, { employee: 'Test Driver One', job_class: 'Trucking', rate: 25 }],
+        { employee: 'Test Driver One', job_class: 'Trucking', rate: '30' }, { employee: 'Test Driver One', job_class: 'Trucking', rate: 30 }],
       ['job_class', 'Laborer', 'pick', { job_class: 'Laborer' }, { job_class: 'Laborer' }, { job_class: 'Laborer' }],
       ['rubber_type', 'EPDM', 'pick', { rubber_type: 'EPDM' }, { rubber_type: 'EPDM' }, { material: 'EPDM Rubber Infill' }],
       ['equipment', 'Tri-Axle 12', 'pick', { equipment: 'Tri-Axle 12', equip_unit_cost: '95' }, { equipment: 'Tri-Axle 12', equip_unit_cost: '95' },
-        { equipment: 'Tri-Axle 12', euc: 15 }],
+        { equipment: 'Tri-Axle 12', euc: 95 }],
       ['supplier', 'Test Supplier', 'pick', { supplier: 'Test Supplier' }, { supplier: 'Test Supplier' }, { supplier: 'Test Supplier' }],
     ];
     for (const [field, value, how, set, entryWant, rowWant] of CELLS) {

@@ -124,8 +124,100 @@ async function _writeAudit(sql, companyCode, payload, action, rowId, changes, sn
   }
 }
 
+// dust_control_entries' key is the row id alone, across every company. A row
+// sent with an id another company's row holds is stored under an id of this
+// company's own, found again on every resend of the old id
+// (lib/dust-row-ids.js resolveRowIds); its Intercompany entries follow it.
+const { resolveRowIds, renameIcSourceIds, companyRowId } = require('./lib/dust-row-ids');
+const { randomInt } = require('crypto');
+
+// Whether another company's row holds this id: asked when a guarded upsert
+// hands nothing back, which is the only way it can on the database (a
+// stand-in driver that answers every statement with no rows is not read as a
+// refusal).
+async function _heldElsewhere(sql, id, companyCode) {
+  const held = await sql`
+    SELECT 1 FROM dust_control_entries WHERE id = ${String(id)} AND company_code <> ${companyCode} LIMIT 1
+  `;
+  return Array.isArray(held) && held.length > 0;
+}
+
+// The rows and deletes of a save in this company's ids (resolveRowIds): a row
+// goes under the id it is stored under, a delete reaches the row this company
+// holds for the id. `originalOf` maps each stored id that differs back to the
+// id sent.
+function _inOwnIds(where, rows, deletes) {
+  const originalOf = new Map();
+  const outRows = (rows || []).map(r => {
+    if (!(r && typeof r === 'object' && r.id != null)) return r;
+    const w = where.get(String(r.id));
+    if (!w || w.to === String(r.id)) return r;
+    originalOf.set(w.to, String(r.id));
+    return { ...r, id: w.to };
+  });
+  const outDeletes = deletes
+    ? deletes.map(id => { const w = where.get(String(id)); return w && w.own ? w.to : id; })
+    : deletes;
+  return { rows: outRows, deletes: outDeletes, originalOf };
+}
+
+/**
+ * _upsertDustRows, with the race resolveRowIds leaves: another company's row
+ * taking a row's id between that read and the write. The write leaves that
+ * row alone (its WHERE); the row is resolved again from the id it was sent
+ * with and written under the id it takes now, twice more, and the third time
+ * under a company id with a random number no row is likely to hold (one of
+ * this company's own found by then is written instead). resolveRowIds finds
+ * that one on a resend too. Returns the rows still unwritten (other
+ * companies' rows took every id tried) and `moved`: each row's id as sent →
+ * the id it is stored under, where they differ.
+ */
+async function _storeOwnRows(sql, companyCode, rows, payload, opts, originalOf) {
+  const sentAs = new Map(originalOf || []);   // stored id → id sent, where they differ
+  const from = id => sentAs.get(id) || id;
+  const at = new Map();                       // id sent → id it is written under
+  for (const r of rows) if (r && typeof r === 'object' && r.id != null) at.set(from(String(r.id)), String(r.id));
+  let pending = rows;
+  let { notSaved } = await _upsertDustRows(sql, companyCode, rows, payload, opts);
+  for (let round = 1; notSaved.length && round <= 3; round++) {
+    const left = new Set(notSaved);
+    const failed = pending.filter(r => r && typeof r === 'object' && r.id != null && left.has(String(r.id)));
+    const where = await resolveRowIds(sql, companyCode, failed.map(r => from(String(r.id))));
+    pending = failed.map(r => {
+      const sent = from(String(r.id));
+      const w = where.get(sent);
+      const to = !w ? String(r.id)
+        : (round === 3 && !w.own) ? companyRowId(sent, companyCode, randomInt(100000000, 1000000000))
+        : w.to;
+      if (to !== sent) sentAs.set(to, sent);
+      at.set(sent, to);
+      return to === String(r.id) ? r : { ...r, id: to };
+    });
+    ({ notSaved } = await _upsertDustRows(sql, companyCode, pending, payload, { deletedIds: [], skipAudit: !!(opts && opts.skipAudit) }));
+  }
+  const unsaved = new Set(notSaved);
+  const moved = new Map();
+  for (const [sent, to] of at) if (to !== sent && !unsaved.has(to)) moved.set(sent, to);
+  return { notSaved: notSaved.map(from), moved };
+}
+
+// Intercompany entries of rows now stored under another id, pointed at it.
+// Not fatal: a page still holding the old id has its next billing sync
+// pointed there too (lib/dust-row-ids.js mapIcSourceIds).
+async function _icFollows(sql, companyCode, moved) {
+  if (!moved || !moved.size) return;
+  try { await renameIcSourceIds(sql, companyCode, moved); }
+  catch (err) { console.error(`[dust-rows] ${companyCode}: Intercompany entries not moved to their rows' ids (non-fatal):`, err.message); }
+}
+
+const _few = ids => ids.slice(0, 10).join(', ') + (ids.length > 10 ? ` and ${ids.length - 10} more` : '');
+
 // One-time recovery: re-insert dust rows that were lost but exist in IC billing.
 // Runs once per cold-start; a no-op when nothing is missing.
+// Once per process, for the first company to read, and not once per company:
+// a row deleted on the tab keeps its Intercompany entry, and nothing here
+// tells such a row from a lost one, so per company it came back for every
+// company on every cold start.
 let _recoveryRun = false;
 async function recoverFromIcBilling(sql, companyCode) {
   if (_recoveryRun) return;
@@ -156,9 +248,13 @@ async function recoverFromIcBilling(sql, companyCode) {
         -- delete. Their billing entries are swept with the row (deleteDustRows),
         -- so this is a belt-and-braces guard against one that outlived it.
         AND ib.source_id NOT LIKE 'tsd-%'
+        -- This company's own row, under the id or the company id it takes when
+        -- another company's row holds that id (lib/dust-row-ids.js). Another
+        -- company's row with the same id says nothing about this company's.
         AND NOT EXISTS (
           SELECT 1 FROM dust_control_entries dc
-          WHERE dc.id = ib.source_id
+          WHERE dc.company_code = ${companyCode}
+            AND (dc.id = ib.source_id OR dc.id = ib.source_id || '~' || ${companyCode})
         )
         AND NOT EXISTS (
           SELECT 1 FROM dust_control_entries dc
@@ -171,30 +267,56 @@ async function recoverFromIcBilling(sql, companyCode) {
             )
         )
     `;
+    let recovered = 0;
+    const seen = new Set();
+    const moved = new Map();
     for (const r of missing) {
-      await sql`
-        INSERT INTO dust_control_entries (
-          id, company_code,
-          date, start_time, end_time,
-          company, company_man, location,
-          vehicle1, v1_unit, v1_rate,
-          vehicle2, v2_unit, v2_rate,
-          gallons_ub, inv_number, inv_status,
-          updated_at
-        ) VALUES (
-          ${r.id}, ${companyCode},
-          ${r.date}, ${r.start_time || null}, ${r.end_time || null},
-          ${r.company || null}, ${r.company_man || null}, ${r.location || null},
-          ${r.vehicle1 || null}, ${r.v1_unit || null}, ${safeFloat(r.v1_rate) ?? null},
-          ${r.vehicle2 || null}, ${r.v2_unit || null}, ${safeFloat(r.v2_rate) ?? null},
-          ${safeFloat(r.gallons_ub) ?? null}, ${r.inv_number || null}, ${r.inv_status || null},
-          NOW()
-        )
-        ON CONFLICT (id) DO NOTHING
-      `;
+      const sourceId = String(r.id);
+      // Two entries naming one row: it is rebuilt once.
+      if (seen.has(sourceId)) continue;
+      seen.add(sourceId);
+      // Where this company's row for the id is, or goes (lib/dust-row-ids.js):
+      // asked again after an insert that wrote nothing, which another
+      // instance recovering the same row at the same moment (several dust
+      // tabs polling after a deploy) or another company's row can cause.
+      // This company's row found there is the row back: not rebuilt again.
+      let done = false, back = false;
+      for (let attempt = 1; attempt <= 3 && !done && !back; attempt++) {
+        const w = (await resolveRowIds(sql, companyCode, [sourceId])).get(sourceId) || { to: sourceId, own: false };
+        if (w.own) { back = true; break; }
+        const written = await sql`
+          INSERT INTO dust_control_entries (
+            id, company_code,
+            date, start_time, end_time,
+            company, company_man, location,
+            vehicle1, v1_unit, v1_rate,
+            vehicle2, v2_unit, v2_rate,
+            gallons_ub, inv_number, inv_status,
+            updated_at
+          ) VALUES (
+            ${w.to}, ${companyCode},
+            ${r.date}, ${r.start_time || null}, ${r.end_time || null},
+            ${r.company || null}, ${r.company_man || null}, ${r.location || null},
+            ${r.vehicle1 || null}, ${r.v1_unit || null}, ${safeFloat(r.v1_rate) ?? null},
+            ${r.vehicle2 || null}, ${r.v2_unit || null}, ${safeFloat(r.v2_rate) ?? null},
+            ${safeFloat(r.gallons_ub) ?? null}, ${r.inv_number || null}, ${r.inv_status || null},
+            NOW()
+          )
+          ON CONFLICT (id) DO NOTHING
+          RETURNING id
+        `;
+        if (!Array.isArray(written) || written.length) {
+          done = true;
+          if (w.to !== sourceId) moved.set(sourceId, w.to);
+        }
+      }
+      if (done) recovered++;
+      else if (!back) console.warn(`[dust-rows] left IC-billed row ${sourceId} unrecovered for ${companyCode}: other companies' rows took every id tried`);
     }
-    if (missing.length > 0) {
-      console.log(`[dust-rows] recovered ${missing.length} row(s) from IC billing for ${companyCode}`);
+    // A row rebuilt under its company id: its entries follow it.
+    await _icFollows(sql, companyCode, moved);
+    if (recovered > 0) {
+      console.log(`[dust-rows] recovered ${recovered} row(s) from IC billing for ${companyCode}`);
     }
   } catch (err) {
     console.error('[dust-rows] IC billing recovery error (non-fatal):', err.message);
@@ -312,13 +434,33 @@ module.exports = async (req, res) => {
       if (list.length === 0) return answer(tableRows);
 
       try {
+        // The blob is written through /api/data, which knows nothing of rows:
+        // it goes through the same two checks as a save of the rows. A payroll
+        // id this company does not hold is dropped (_guardInjectedRows) — the
+        // ids come from one global sequence, so one naming another company's
+        // payroll row, or a later entry's, would otherwise be written as that
+        // row — and a row whose id another company's row holds goes under an
+        // id of this company's own (resolveRowIds).
+        const guardedBlob = await _guardInjectedRows(sql, companyCode, list);
+        const blobWhere   = await resolveRowIds(sql, companyCode, guardedBlob.rows.map(r => r && r.id));
+        const blobOwn     = _inOwnIds(blobWhere, guardedBlob.rows, null);
         // Skip audit for the one-time blob migration to avoid noise, and pass an
         // empty deletedIds so it runs in partial-update mode: the default
         // full-sync would take "the blob is the whole truth" literally and
         // delete every payroll row already sitting in the table.
-        await _upsertDustRows(sql, companyCode, list, null, { skipAudit: true, deletedIds: [] });
-        // Blob data is now in the table — remove the legacy key
-        await sql`DELETE FROM app_data WHERE key = ${companyCode + ':dust_rows'}`;
+        const imported = await _storeOwnRows(sql, companyCode, blobOwn.rows, null, { skipAudit: true, deletedIds: [] }, blobOwn.originalOf);
+        if (imported.moved.size) {
+          console.warn(`[dust-rows] ${companyCode}: blob import stored row(s) ${_few([...imported.moved.keys()])} under this company's own id(s): another company's rows hold theirs`);
+          await _icFollows(sql, companyCode, imported.moved);
+        }
+        if (imported.notSaved.length) {
+          // Not written under any id tried: the legacy key, which holds them,
+          // is kept rather than deleted with them in it.
+          console.warn(`[dust-rows] ${companyCode}: blob import left row(s) ${_few(imported.notSaved)} unwritten (other companies' rows took every id tried); the dust_rows blob is kept`);
+        } else {
+          // Blob data is now in the table — remove the legacy key
+          await sql`DELETE FROM app_data WHERE key = ${companyCode + ':dust_rows'}`;
+        }
       } catch (err) {
         console.error('[dust-rows] blob migration failed:', err.message);
         // The import did not land, so answer from the blob as before rather than
@@ -352,13 +494,12 @@ module.exports = async (req, res) => {
       // request; honouring it would strip cost off an approved timesheet with
       // nothing in payroll to show for it.
       const askedDeletes = Array.isArray(deletedIds) ? deletedIds.filter(Boolean) : null;
-      const safeDeletes  = askedDeletes ? askedDeletes.filter(id => !isInjectedDustRowId(id)) : null;
+      let safeDeletes    = askedDeletes ? askedDeletes.filter(id => !isInjectedDustRowId(id)) : null;
       if (askedDeletes && safeDeletes.length !== askedDeletes.length) {
         console.warn(
           `[dust-rows] refused ${askedDeletes.length - safeDeletes.length} delete(s) of payroll-injected row(s) for ${companyCode} — un-approve the timesheet entry instead`
         );
       }
-      const opts = safeDeletes ? { deletedIds: safeDeletes } : undefined;
 
       // A save that carries no rows and asks for no deletes means "do nothing".
       // _upsertDustRows has always had that safety net, keyed on its list being
@@ -371,6 +512,21 @@ module.exports = async (req, res) => {
         return res.json({ ok: true });
       }
 
+      // The table's key is the row id alone, across companies. A row sent with
+      // an id another company's row holds was written over that company's row
+      // (its company left as it was), so the other company's tab showed this
+      // one's figures and this tab lost its entry. It is stored under an id
+      // of this company's own instead, and found there again on every resend
+      // and delete of the id sent (lib/dust-row-ids.js resolveRowIds); the
+      // answer names the swap (`rekeyed`), and a page that does not read it
+      // has its entry under the new id from its next read on. Never refused:
+      // every dust.html build lost a refused entry at its next read.
+      const where   = await resolveRowIds(sql, companyCode, dustRows.map(r => r && r.id).concat(safeDeletes || []));
+      const applied = _inOwnIds(where, dustRows, safeDeletes);
+      const ownRows = applied.rows;
+      safeDeletes   = applied.deletes;
+      const opts = safeDeletes ? { deletedIds: safeDeletes } : undefined;
+
       // Below level 3 in Dust Control, a row billed through Intercompany keeps
       // its stored rates, and a new or changed one takes what the page would
       // have filled in; a save built from a copy read without them keeps a
@@ -378,18 +534,18 @@ module.exports = async (req, res) => {
       // 503 where what it keeps cannot be read.
       const dustBelow = !DM.seesDustMoney(payload);
       const dustHiddenRead = req.body.moneyHidden === true;
-      let sentRows = dustRows;
-      const dustMarked = dustRows.some(r => r && typeof r === 'object' && Object.prototype.hasOwnProperty.call(r, DM.HIDDEN));
+      let sentRows = ownRows;
+      const dustMarked = ownRows.some(r => r && typeof r === 'object' && Object.prototype.hasOwnProperty.call(r, DM.HIDDEN));
       if (dustBelow || dustHiddenRead || dustMarked) {
         try {
-          const ids = dustRows.map(r => r && r.id).filter(Boolean).map(String);
+          const ids = ownRows.map(r => r && r.id).filter(Boolean).map(String);
           const [storedRows, enrol, lists] = await Promise.all([
             ids.length ? sql`SELECT * FROM dust_control_entries WHERE company_code = ${companyCode} AND id = ANY(${ids})` : [],
             DM.readEnrolment(sql, companyCode),
             dustBelow ? DM.readOwnLists(sql, companyCode) : { companies: [], equipment: [] },
           ]);
           const storedById = new Map(storedRows.map(r => [String(r.id), dbToRow(r)]));
-          sentRows = DM.keepTrackingRows(dustRows, storedById, enrol, lists, dustBelow, dustHiddenRead);
+          sentRows = DM.keepTrackingRows(ownRows, storedById, enrol, lists, dustBelow, dustHiddenRead);
         } catch (err) {
           console.error(`[dust-rows] ${companyCode}: stored rates unread, save refused:`, err.message);
           return res.status(503).json({ error: 'Try again', detail: 'This save could not be checked against what is stored, so it was not saved. Try again in a moment.' });
@@ -397,18 +553,39 @@ module.exports = async (req, res) => {
       }
 
       const guarded = await _guardInjectedRows(sql, companyCode, sentRows);
-      await _upsertDustRows(sql, companyCode, guarded.rows, payload, opts);
+      const stored  = await _storeOwnRows(sql, companyCode, guarded.rows, payload, opts, applied.originalOf);
+      if (stored.moved.size) {
+        console.warn(
+          `[dust-rows] ${companyCode}: row(s) ${_few([...stored.moved.keys()])} stored under this company's own id(s) ` +
+          `${_few([...stored.moved.values()])}: another company's rows hold, or held, the id(s) sent`
+        );
+      }
+      // Their Intercompany entries follow them to those ids, before the
+      // repricing below, which finds an entry by its row's id.
+      await _icFollows(sql, companyCode, stored.moved);
 
       // Their Intercompany entries, repriced where the rows no longer read as
       // they were priced: the page below level 3 cannot price them.
       if (dustBelow || dustHiddenRead || dustMarked) {
-        await DM.repriceIcEntries(sql, companyCode, 'Tracking', sentRows.map(r => r && r.id));
+        await DM.repriceIcEntries(sql, companyCode, 'Tracking', sentRows.map(r => r && r.id).concat([...stored.moved.values()]));
+      }
+
+      // A row other companies' rows took every id tried for, one after the
+      // other while this save was written, the random one too (in practice
+      // never): answered as the server's trouble (503), which dust.html
+      // counts as not sent and sends again with the next save or when the tab
+      // is hidden, rather than as a refusal, which it reads as answered. The
+      // rest of the save stands; sent again, it is the same save.
+      if (stored.notSaved.length) {
+        console.warn(`[dust-rows] ${companyCode}: row(s) ${_few(stored.notSaved)} not written: other companies' rows took every id tried; answered Try again`);
+        return res.status(503).json({ error: 'Try again', detail: 'Part of this save could not be stored just now. Try again in a moment.' });
       }
 
       // `withdrawn` names the payroll rows this save carried that no longer
       // exist. The tab has to forget them before it reconciles Intercompany off
       // its own copy — see _guardInjectedRows.
-      return res.json({ ok: true, withdrawn: guarded.withdrawn });
+      const rekeyed = stored.moved.size ? { rekeyed: Object.fromEntries(stored.moved) } : {};
+      return res.json(Object.assign({ ok: true, withdrawn: guarded.withdrawn }, rekeyed));
     }
 
     return res.status(405).json({ error: 'Method not allowed' });
@@ -490,8 +667,12 @@ async function _upsertDustRows(sql, companyCode, list, payload, opts) {
   const deletedIds      = explicitDeletes ? opts.deletedIds : [];
   const ids = list.map(r => r && r.id).filter(Boolean);
 
+  // The rows another company's row turned out to hold, left unwritten (see
+  // the upsert's WHERE below).
+  const notSaved = [];
+
   // Nothing to do — no upserts and no explicit deletes.
-  if (ids.length === 0 && (!explicitDeletes || deletedIds.length === 0)) return;
+  if (ids.length === 0 && (!explicitDeletes || deletedIds.length === 0)) return { notSaved };
 
   // Snapshot existing DB state for diffing
   const existingRows = skipAudit ? [] : await sql`
@@ -545,7 +726,7 @@ async function _upsertDustRows(sql, companyCode, list, payload, opts) {
     const hasMaterial = Object.prototype.hasOwnProperty.call(sent, 'material');
     const r = hasMaterial ? sent : { ...sent, material: oldRow ? oldRow.material : '' };
 
-    await sql`
+    const written = await sql`
       INSERT INTO dust_control_entries (
         id, company_code,
         date, start_time, end_time,
@@ -590,7 +771,19 @@ async function _upsertDustRows(sql, companyCode, list, payload, opts) {
         inv_location = EXCLUDED.inv_location,
         material     = CASE WHEN ${hasMaterial} THEN EXCLUDED.material ELSE dust_control_entries.material END,
         updated_at   = NOW()
+      -- The key is the id alone, across companies: another company's row with
+      -- this id is never written over. The callers store a row sent with such
+      -- an id under an id of the company's own (resolveRowIds); one that lands
+      -- between that read and this write is left out, and reported, here
+      -- (_storeOwnRows writes it under the id it takes then).
+      WHERE dust_control_entries.company_code = EXCLUDED.company_code
+      RETURNING id
     `;
+    if (Array.isArray(written) && !written.length && await _heldElsewhere(sql, r.id, companyCode)) {
+      console.warn(`[dust-rows] left row ${r.id} out of ${companyCode}'s tracking: another company's row holds that id`);
+      notSaved.push(String(r.id));
+      continue;
+    }
 
     if (skipAudit) continue;
 
@@ -603,4 +796,5 @@ async function _upsertDustRows(sql, companyCode, list, payload, opts) {
       }
     }
   }
+  return { notSaved };
 }

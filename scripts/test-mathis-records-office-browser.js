@@ -184,6 +184,8 @@ async function divisions(browser) {
 
   // Manage System's tabs.
   await page.click('#addUserBtn');
+  // Manage System asks the server first (SF-010): the window opens once it answers.
+  await page.waitForFunction(() => document.getElementById('userModalBackdrop').classList.contains('open'), null, { timeout: 8000 }).catch(() => {});
   await sleep(300);
   const tab = async t => { await page.evaluate(t => switchUserSubTab(t), t); await sleep(400); await reset(page); };
   await tab('scheduler');

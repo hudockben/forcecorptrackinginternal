@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 'use strict';
 /**
- * Tests for the server side of the Mathis page's site plan (mathis-neurons.js):
+ * Tests for the server side of the Mathis page's division choice and figures
+ * (the site plan that first used them, mathis-neurons.js, is gone; the page's
+ * "Ask about" menu and synced time read the same answers):
  *
  *   GET  /api/ai/mathis-module?catalog=1   each division's `narrows` and `short`
- *   GET  /api/ai/mathis-module?pulse=1     the map's figures, per held division
- *   POST /api/ai/mathis  { focus }         a question narrowed on the map
+ *   GET  /api/ai/mathis-module?pulse=1     the figures, per held division
+ *   POST /api/ai/mathis  { focus }         a question narrowed in the menu
  *
  * Run: node scripts/test-mathis-neurons-server.js
  *
@@ -739,7 +741,14 @@ async function askCall(body, { db = { divisionRoles: L13 }, script = null } = {}
   modelCalls.length = 0;
   modelScript = script;
   runs = []; loads = [];
-  try { return await call(askApi, { method: 'POST', body, db }); }
+  try {
+    const r = await call(askApi, { method: 'POST', body, db });
+    // A read not asked to be shown comes back in onDemand (kept under the
+    // answer, T1): these checks are about what the answer was read from,
+    // drawn or kept, so both are counted here.
+    if (r && r.body && Array.isArray(r.body.onDemand)) r.body.digests = (r.body.digests || []).concat(r.body.onDemand);
+    return r;
+  }
   finally { modelScript = null; }
 }
 const queryTurn = input => [{ tools: [{ name: 'query_data', input }], stop: 'tool_use' }, { text: 'Here it is.', stop: 'end_turn' }];
@@ -922,64 +931,15 @@ const queryRuns = () => runs.filter(r => r.input.dataset);
   assert('  a dataset the focus does not narrow keeps all 12 of the model\'s filters', !tf.error && tf.injected.length === 0 && tf.input.filters.length === 12);
 }
 
-// ── 11. The map shows what the server sends ───────────────────────────────
+// ── 11. The newest entry, as a day ─────────────────────────────────────────
 // REGRESSION (verifier, 2026-12-16): the pulse sends the newest entry as a
-// day (`last.on`; no dataset records a time of day), but the map read only
-// `last.at`, so no card ever showed a last-entry line. The real pulse,
-// rendered by the real mathis-neurons.js in a browser.
-console.log('\n══════════ the map renders the pulse\'s newest entry ══════════');
+// day (`last.on`; no dataset records a time of day). The site plan that drew
+// it is gone (the plain page, m38); the server keeps sending it, as a day.
+console.log('\n══════════ the pulse gives the newest entry as a day ══════════');
 {
-  let chromium = null;
-  try { ({ chromium } = require('playwright')); } catch (e) { /* not installed */ }
-  if (!chromium) console.log('  (skipped: playwright is not installed — npm i --no-save playwright)');
-  else {
-    const res = await pulse({ turf: 'level1' });
-    const body = res.body;
-    assert('(the pulse gives turf\'s newest entry as a day)', entry(res, 'turf') && entry(res, 'turf').last
-      && entry(res, 'turf').last.on === TODAY && !('at' in entry(res, 'turf').last), JSON.stringify(entry(res, 'turf')));
-    const browser = await chromium.launch();
-    try {
-      // West of the office, where a day read as midnight UTC shows the day before.
-      const context = await browser.newContext({ timezoneId: 'America/Los_Angeles', locale: 'en-US' });
-      const page = await context.newPage();
-      const errors = [];
-      page.on('pageerror', e => errors.push(e.message));
-      await page.setContent('<!doctype html><html><head><meta charset="utf-8"></head><body></body></html>');
-      await page.addScriptTag({ path: root('mathis-neurons.js') });
-      const lineFor = async (pulseBody) => page.evaluate(async (p) => {
-        if (!window.__map) {
-          window.__map = window.MathisNeurons.mount(document.body, {});
-          window.__map.setCatalog({ fieldOnly: false, datasets: [],
-            divisions: [{ division: 'turf', name: 'Turf Management', level: 'basic', narrows: true }] });
-        }
-        window.__map.setFigures(p);
-        for (let i = 0; i < 100; i++) {
-          const d = document.getElementById('mn-d-div-turf');
-          if (d && /Your access/.test(d.textContent)) return d.textContent;
-          await new Promise(r => setTimeout(r, 30));
-        }
-        const d = document.getElementById('mn-d-div-turf');
-        return d ? d.textContent : null;
-      }, pulseBody);
-      const shift = (p, on, today) => {
-        const q = JSON.parse(JSON.stringify(p));
-        q.divisions.find(e => e.division === 'turf').last.on = on;
-        if (today === undefined) delete q.today; else q.today = today;
-        return q;
-      };
-      const t0 = await lineFor(body);
-      assert('the turf work area names its newest entry, on the day the figures were counted: today',
-        /Last daily: Field 3 renovation, today\./.test(String(t0)), t0);
-      const t1 = await lineFor(shift(body, '2026-12-15', TODAY));
-      assert('  the day before: yesterday', /Last daily: Field 3 renovation, yesterday\./.test(String(t1)), t1);
-      const t2 = await lineFor(shift(body, '2026-12-03', TODAY));
-      assert('  earlier: its date, as that day (not the day before, whatever the time zone)',
-        /Last daily: Field 3 renovation, Dec 3\./.test(String(t2)), t2);
-      const t3 = await lineFor(shift(body, 'not a day', TODAY));
-      assert('  a day it cannot read: no line, never a made-up time', t3 != null && !/Last daily/.test(t3), t3);
-      assert('  and no page errors', errors.length === 0, errors.join(' | '));
-    } finally { await browser.close(); }
-  }
+  const res = await pulse({ turf: 'level1' });
+  assert('the pulse gives turf\'s newest entry as a day, never a made-up time', entry(res, 'turf') && entry(res, 'turf').last
+    && entry(res, 'turf').last.on === TODAY && !('at' in entry(res, 'turf').last), JSON.stringify(entry(res, 'turf')));
 }
 
 console.log('\n══════════ count words agree with the count ══════════');

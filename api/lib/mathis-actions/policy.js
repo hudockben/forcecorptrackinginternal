@@ -5,8 +5,10 @@
  * Every answer comes from the auth helper the page's own handler calls
  * (poCapabilities, api/lib/auth.js), so the policy can only refuse MORE than
  * the handler, never less: canUpload for a create, an edit, a delivery and a
- * delivery restore; canManage for an order delete and an order restore
- * (owner decision 1: PO delete and order restore at level 3+). The page's own
+ * delivery restore; canDeleteOrder for an order delete and an order restore
+ * (owner decision 1: PO delete and order restore at level 3+; the owner's
+ * call of 2026-12-30: level 3 or admin in the order's own division, never
+ * through central purchasing, whose level 3 and admin keep General orders'). The page's own
  * matrix (purchase-orders.html capsFor) mirrors the same helper; a unit test
  * checks the policy against both.
  *
@@ -18,7 +20,9 @@
  *   - a Daily Tracking delivery is not deleted from the order (its row's PO #
  *     is cleared on the job page instead) and does not change job;
  *   - a move is offered only into a list the page would offer (capsFor
- *     target canEdit, the same poCapabilities canUpload).
+ *     target canEdit, the same poCapabilities canUpload); into General, out
+ *     of a division, only with canDeleteOrder there (the handler checks that
+ *     one too, and the page offers General only then).
  *
  * Tiers, for the card allow-lists: 'platform', 'admin', 'level3', 'level2',
  * 'level1', 'sales', or 'none'. A purchasing user acting in a job division
@@ -47,8 +51,8 @@ const NEED = {
   'po.move':              'canUpload',
   'po.delivery.delete':   'canUpload',
   'po.delivery.restore':  'canUpload',
-  'po.delete':            'canManage',
-  'po.restore':           'canManage',
+  'po.delete':            'canDeleteOrder',
+  'po.restore':           'canDeleteOrder',
 };
 
 function caps(authz, division) {
@@ -232,13 +236,24 @@ function allowed(authz, kind, division, opts) {
   }
   const c = caps(authz, division);
   if (!c[need]) {
+    // Central purchasing changes a division's orders (canManage) but deletes
+    // and restores none of them: said so, with the level that does.
+    const central = need === 'canDeleteOrder' && c.canManage;
+    const label = divisionLabel(division);
     return {
       ok: false,
-      reason: need === 'canManage'
+      // Marked, so an Undo refused for this reason says it rather than
+      // "your level" (centralUndoNote, below).
+      ...(central ? { central: true } : {}),
+      reason: central
         ? (kind === 'po.restore'
-          ? 'Restoring a purchase order takes level 3 or above in that division.'
-          : 'Deleting a purchase order takes level 3 or above in that division.')
-        : 'Your level does not allow changing purchase orders in that division.',
+          ? `Central purchasing does not restore ${label} orders: restoring one takes level 3 or admin in ${label} itself.`
+          : `Central purchasing does not delete ${label} orders: deleting one takes level 3 or admin in ${label} itself.`)
+        : need === 'canDeleteOrder'
+          ? (kind === 'po.restore'
+            ? 'Restoring a purchase order takes level 3 or above in that division.'
+            : 'Deleting a purchase order takes level 3 or above in that division.')
+          : 'Your level does not allow changing purchase orders in that division.',
     };
   }
   if (kind === 'po.move') {
@@ -248,8 +263,52 @@ function allowed(authz, kind, division, opts) {
     if (!auth.canAccessPODivision(authz, target) || !caps(authz, target).canUpload) {
       return { ok: false, reason: 'Your level does not allow adding purchase orders to that division.' };
     }
+    // Out of a division into General: that takes the order off the division's
+    // list, its job cost rows with it, into purchasing's own, whose level 3
+    // and admin delete there. So it takes what deleting it in the division
+    // takes (canDeleteOrder), as the handler asks (api/purchase-orders.js
+    // POST): the owner's call (2027-01-01), central purchasing cannot take a
+    // division's order away. Moves between divisions, and out of General,
+    // are as above.
+    if (target === auth.PO_GENERAL_DIVISION && division !== auth.PO_GENERAL_DIVISION && !c.canDeleteOrder) {
+      const label = divisionLabel(division);
+      return {
+        ok: false,
+        reason: c.canManage
+          ? `Central purchasing does not move ${label} orders to General: moving one there takes level 3 or admin in ${label} itself.`
+          : `Moving a ${label} order to General takes level 3 or admin in ${label} itself.`,
+      };
+    }
   }
   return { ok: true };
+}
+
+/**
+ * What a move card, its done result and an Undo asked of it say about the
+ * Undo a move does not have. A General order moved into a division the
+ * reader may not delete in cannot be moved back to General by them either
+ * (allowed, above: that takes level 3 or admin in the division it leaves),
+ * so they are told so, not that moving it back is just a new move.
+ */
+function moveNoUndoNote(authz, from, target) {
+  if (from === auth.PO_GENERAL_DIVISION && target && target !== auth.PO_GENERAL_DIVISION
+      && PO_STORABLE.includes(target) && !(authz && caps(authz, target).canDeleteOrder)) {
+    return `No Undo for a move, and moving it back to General takes level 3 or admin in ${divisionLabel(target)}.`;
+  }
+  return 'No Undo for a move. Moving it back is a new move.';
+}
+
+/**
+ * The note (or refusal) for an Undo whose inverse — an order delete or
+ * restore — was refused because the reader is central purchasing on that
+ * division's order: the policy's own sentence, which names the division and
+ * who does delete there. Null for any other refusal, which keeps its caller's
+ * own words ("Undo is not available at your level…", right for a level 2).
+ */
+function centralUndoNote(refusal) {
+  return refusal && refusal.ok === false && refusal.central && refusal.reason
+    ? `Undo is not offered. ${refusal.reason}`
+    : null;
 }
 
 // Lane G: a card that makes an order (or a delivery) and attaches its file
@@ -331,7 +390,7 @@ function rowTier(authz, division) {
 module.exports = {
   PO_STORABLE, STATUSES, MAX_EDIT_MARKS, NEED, DIVISION_LABEL,
   caps, tierFor, writableDivisions, readableDivisions, seesVendors, seesDailyMoney, seesProcurement,
-  allowed, statusValue, divisionLabel,
+  allowed, centralUndoNote, moveNoUndoNote, statusValue, divisionLabel,
   COMPOSITE_PARTS, compositeAllowed,
   DOCS_DIVISIONS, FIELD_NO_LIBRARY, FILE_KINDS, ownUpload, carveUpload, attachDivisions, docsDivisions, canTrashOwn, fileAllowed,
   companyAdmin, levelIn, rowTier,

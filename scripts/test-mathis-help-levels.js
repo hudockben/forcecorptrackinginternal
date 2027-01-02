@@ -184,9 +184,11 @@ section('2. the plan\'s cases (3.2)');
       /To delete an order, use "✕" at the right end of its row, then "Yes"/.test(po3) && !/takes level/.test(po3), po3);
   }
   // Central purchasing at level 3 or admin beside a lower job role: the job
-  // page draws no ✕ for it (the division's own level), but Mathis's delete
-  // card (policy 'po.delete') and the Purchase Orders page delete for it. It
-  // is told both, never only "takes level 3" (which its card contradicts).
+  // page draws no ✕ for it (the division's own level), and since the owner's
+  // call of 2026-12-30 neither Mathis's delete card (policy 'po.delete',
+  // canDeleteOrder) nor the Purchase Orders page deletes a division's order
+  // for it. It is told the one level that deletes, never sent to the
+  // Purchase Orders page.
   for (const [label, d, roles, page] of [
     ['Turf L2 + Purchasing L3', 'turf', { turf: 'level2', purchase_orders: 'level3' }, 'Turf Management'],
     ['Turf L1 + Purchasing L3', 'turf', { turf: 'level1', purchase_orders: 'level3' }, 'Turf Management'],
@@ -194,10 +196,10 @@ section('2. the plan\'s cases (3.2)');
   ]) {
     const L = login(roles, { role: roles.turf || 'level1' });
     const t = help.helpFor(L, d, 'purchase_orders').text;
-    assert(`${label}: told this tab's delete takes level 3 or admin in ${page}, and that its Purchasing level deletes on the Purchase Orders page`,
-      new RegExp(`On this tab deleting an order takes level 3 or admin in ${page}; your Purchasing level deletes orders on the Purchase Orders page\\.`).test(t)
-        && !/(^|\. )Deleting an order takes level/.test(t) && !/✕/.test(t)
-        && policy.allowed(L, 'po.delete', d).ok === true, t);
+    assert(`${label}: told deleting an order takes level 3 or admin in ${page}, and nothing about its Purchasing level deleting`,
+      new RegExp(`Deleting an order takes level 3 or admin in ${page}\\.`).test(t)
+        && !/Purchasing level/.test(t) && !/✕/.test(t)
+        && policy.allowed(L, 'po.delete', d).ok === false, t);
   }
   {
     const t = help.helpFor(at('turf', 'level2'), 'turf', 'purchase_orders').text;

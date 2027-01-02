@@ -223,7 +223,6 @@ function startStub() {
     if (p === '/mathis.html') return serveStatic(res, p, S.page === 'old' ? OLD_PAGE : src('mathis.html'));
     if (p === '/division.html') return serveStatic(res, p, DIVISION_PAGE);
     if (p === '/mathis.js') { S.widgetUrls.push(req.url); return serveStatic(res, p, S.widget === 'old' ? OLD_WIDGET : src('mathis.js')); }
-    if (p === '/mathis-neurons.js') return serveStatic(res, p, src('mathis-neurons.js'));
     if (p === '/mathis-preview.js') {
       S.assets.push(req.url);
       if (S.noReader || !fs.existsSync(path.join(ROOT, 'mathis-preview.js'))) { res.writeHead(404); return res.end(); }
@@ -473,7 +472,7 @@ async function main() {
     await section('W1 [' + where + '] the widget claims previews; the reader is fetched only when a file is previewed', async () => {
       const p = await open(where);
       if (where === 'module') {
-        ok('the Mathis page loads widget m31 (m16\'s reader kept) by its own URL', /^\/mathis\.js\?v=m31$/.test(S.widgetUrls[0] || ''), S.widgetUrls);
+        ok('the Mathis page loads widget m39 (m16\'s reader kept) by its own URL', /^\/mathis\.js\?v=m39$/.test(S.widgetUrls[0] || ''), S.widgetUrls);
         ok('  and the page never loads the reader itself (no script or link for it)',
           !/<(script|link)\b[^>]*mathis-preview/i.test(String(src('mathis.html'))));
       }
@@ -802,7 +801,7 @@ async function main() {
   }
   await section('W6 the Library drawer', async () => {
     const p = await open('module');
-    await p.click('#openLibrary');
+    await (async q => { if (!(await q.isVisible('#openLibrary')) && await q.isVisible('#openHistory')) { await q.click('#openHistory'); await q.waitForTimeout(250); } await q.click('#openLibrary'); })(p); // the Library: at the chats column's foot, behind the menu button under 900 px
     await p.waitForFunction(() => document.querySelectorAll('#libList li.lib-i').length >= 5, null, { timeout: 8000 });
     const rows = await drawerRows(p);
     const acts = k => (rows.find(r => r.key === k) || { acts: [] }).acts;
@@ -989,7 +988,7 @@ async function main() {
       const btns = await p.$$eval('#mathis-log button', bs => bs.map(b => b.textContent));
       ok('  no Preview anywhere in the chat, Download as before', !btns.includes('Preview') && btns.includes('Download'), btns);
       ok('  a file name opens a tab as before; nothing is shown under the answer', !(await p.$('#mathis-log .mathis-pv')) && downloads().length === 0);
-      await p.click('#openLibrary');
+      await (async q => { if (!(await q.isVisible('#openLibrary')) && await q.isVisible('#openHistory')) { await q.click('#openHistory'); await q.waitForTimeout(250); } await q.click('#openLibrary'); })(p); // the Library: at the chats column's foot, behind the menu button under 900 px
       await p.waitForFunction(() => document.querySelectorAll('#libList li.lib-i').length >= 5, null, { timeout: 8000 });
       const rows = await drawerRows(p);
       ok('  the drawer offers no Preview (the page asks the widget first)', rows.every(x => !x.acts.includes('Preview')) && (rows.find(x => x.key === 'd:501') || { acts: [] }).acts[0] === 'Download', rows);
@@ -1007,7 +1006,7 @@ async function main() {
       ok('Preview in the chat works: the reader at the passage\u2019s page', (await ind(p)) === '2 / 3', await ind(p));
       await p.keyboard.press('Escape');
       await readerGone(p);
-      await p.click('#openLibrary');
+      await (async q => { if (!(await q.isVisible('#openLibrary')) && await q.isVisible('#openHistory')) { await q.click('#openHistory'); await q.waitForTimeout(250); } await q.click('#openLibrary'); })(p); // the Library: at the chats column's foot, behind the menu button under 900 px
       await p.waitForFunction(() => document.querySelectorAll('#libList li.lib-i').length >= 5, null, { timeout: 8000 });
       const rows = await drawerRows(p);
       ok('  the old drawer is as it was: no Preview, Download first', rows.every(x => !x.acts.includes('Preview')) && (rows.find(x => x.key === 'd:501') || { acts: [] }).acts[0] === 'Download', rows);

@@ -344,6 +344,7 @@ console.log('\n[payroll.html says the same thing]');
     const OT_WEEKLY_THRESHOLD = 40;
     ${requireFn(PAGE, 'isOffSiteHaul',  'payroll.html')}
     ${requireFn(PAGE, 'offSiteHaulWork','payroll.html')}
+    ${requireFn(PAGE, 'prevailingWorkHours','payroll.html')}
     ${requireFn(PAGE, 'weekStartOf',    'payroll.html')}
     ${requireFn(PAGE, 'weekEndOf',       'payroll.html')}
     ${requireFn(PAGE, 'stampKey',        'payroll.html')}

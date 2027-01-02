@@ -155,7 +155,7 @@ const { invoke } = require(path.join(ROOT, 'api/lib/mathis-actions/invoke.js'));
 const R = require(path.join(ROOT, 'api/lib/equipment-rename.js'));
 const { restoreSql } = require(path.join(ROOT, 'api/lib/data-backup.js'));
 const { redactJob, SALES_HIDDEN_JOB_KEYS } = require(path.join(ROOT, 'api/lib/money-redact.js'));
-const { REFUSALS, SALES_KEPT_DETAIL } = require(path.join(ROOT, 'api/lib/job-money-keep.js'));
+const { REFUSALS, salesKeptDetail } = require(path.join(ROOT, 'api/lib/job-money-keep.js'));
 const JV = require(path.join(ROOT, 'api/lib/job-version.js'));
 
 let passed = 0, failed = 0;
@@ -1231,13 +1231,16 @@ async function testSales() {
       after = await blob(job.key);
       assert(`${d}: a level 2 tab moved down to sales, on its version, changes the contract and retention: 200 { ok, weights, kept, detail, version }`,
         r.statusCode === 200 && same(keysOf(r.body), ['detail', 'kept', 'ok', 'version', 'weights']) && r.body.version === v1, show(r));
-      assert(`${d}:   kept names the two, with the line the pages show`, same(r.body.kept, ['contract-amount', 'retention'])
-        && r.body.detail === SALES_KEPT_DETAIL, show(r));
+      // Named by what the copy sent, never by the stored value (SF-009):
+      // every hidden key the level 2 copy carries, the two changed among them.
+      const sentHidden = SALES_HIDDEN_JOB_KEYS.filter(k => Object.prototype.hasOwnProperty.call(change, k));
+      assert(`${d}:   kept names every hidden key the copy sent, the two among them, with the line the pages show`, same(r.body.kept, sentHidden)
+        && r.body.kept.includes('contract-amount') && r.body.kept.includes('retention') && r.body.detail === salesKeptDetail(sentHidden), show(r));
       assert(`${d}:   both kept as stored, its end date taken`, hiddenAsStored(after, was) && after['end-date'] === 'moved down', JSON.stringify(after));
       // Without versions=1: kept, and no version.
       r = await put(U[down], job.key, Object.assign({}, change, { 'end-date': 'moved down again' }), Object.assign(on(v1), { costFree: true }));
       assert(`${d}:   the same on its version without versions=1: 200 { ok, weights, kept, detail }, no version`,
-        r.statusCode === 200 && same(keysOf(r.body), ['detail', 'kept', 'ok', 'weights']) && same(r.body.kept, ['contract-amount', 'retention'])
+        r.statusCode === 200 && same(keysOf(r.body), ['detail', 'kept', 'ok', 'weights']) && same(r.body.kept, sentHidden)
         && (await blob(job.key))['end-date'] === 'moved down again', show(r));
       // On an old version: Conflict, nothing named, nothing written.
       before0 = await raw(job.key);
