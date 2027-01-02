@@ -5,6 +5,20 @@
  *   GET                 the caller's own Mathis-page conversations, newest first;
  *                       each says whether the caller pinned it, and every
  *                       pinned one is listed even when older than the newest 60
+ *   GET    ?windows=1[&before=]
+ *                       the same list with the small window's chats in it too
+ *                       (part 2; the current page asks for it, an older one
+ *                       does not), each window chat with its division where
+ *                       the login still holds it; `before` (the list's own
+ *                       `older`) is the next 60 older ones, "Show older"
+ *   GET    ?search=words
+ *                       the caller's own chats whose words match: up to 20,
+ *                       newest first, each with its title, date, division and
+ *                       a short snippet; a held answer is never matched
+ *   POST   { action: 'rename', id, title }
+ *                       name one of the caller's own chats (80 characters, no
+ *                       figures: ../lib/mathis-title.js renameTitle); off on
+ *                       a preview deploy
  *   GET    ?id=N        one of them: the words of each turn (an answer that
  *                       used something the caller can no longer open reads
  *                       share.WITHHELD_TEXT, with withheld: true), each with
@@ -12,7 +26,8 @@
  *   DELETE ?id=N        forget one of them
  *   POST   { action: 'pin' | 'unpin', id }
  *                       pin or unpin one of them for the caller (idempotent;
- *                       at most PIN_LIMIT pinned), or one shared with them
+ *                       at most PIN_LIMIT pinned), a window chat of theirs
+ *                       too, or one shared with them
  *
  * Sharing one of them with people in the company (../lib/mathis-share.js
  * explains who sees what; every call below answers the one NOT_AVAILABLE
@@ -42,6 +57,12 @@
  *                       own level (../lib/mathis-briefing.js), as { briefing }
  *
  * The questions themselves still go to /api/ai/mathis with division 'all'.
+ *
+ * Titles (part 2): the owner's own list shows a chat's stored title (made
+ * from its first question, or given with Rename), else its first question.
+ * Anything shared (the shared view, "Shared with me") never reads the
+ * stored title: a chat is named there by the first question that reader may
+ * see, so a title describing a later turn never reaches them.
  *
  * Every conversation read here is the caller's own. A thread id from the
  * browser is a claim, checked against (company_code, user_id) in the same
@@ -78,11 +99,18 @@ const share  = require('../lib/mathis-share');
 // The pulse's helpers (moved, unchanged) and the morning list built on them.
 const pulseLib = require('../lib/mathis-pulse');
 const briefing = require('../lib/mathis-briefing');
+// Chat titles: Rename's check (part 2).
+const title_ = require('../lib/mathis-title');
 
 const LIST_LIMIT     = 60;    // conversations in the sidebar
 const MESSAGE_LIMIT  = 200;   // turns replayed when one is opened
 const TITLE_CHARS    = 90;
 const PIN_LIMIT      = 20;    // conversations one person may pin
+const SEARCH_HITS    = 20;    // chats a search answers with
+const SEARCH_READ    = 400;   // matching messages looked at, newest chats first
+const SEARCH_CHARS   = 200;   // the longest search accepted
+const SNIPPET_CHARS  = 160;
+const RENAME_OFF     = 'Renaming is off on this test copy.';
 
 // The one answer for a conversation the caller cannot open, from every call
 // that names one by id apart from the two older owner calls (GET ?id and
@@ -181,9 +209,9 @@ function titleOf(first) {
 // nor counted against the limit; it goes only by unpin, or with the
 // conversation or the person (ON DELETE CASCADE).
 //
-// Which conversations a caller can open, for a pin: their own from this page
-// (company, user and division 'all' — exactly the list's rule, so only a
-// conversation the drawer lists can be pinned), or one shared with them
+// Which conversations a caller can open, for a pin: their own (company and
+// user; since part 2 the page lists their window chats too, so those pin
+// like the rest), or one shared with them
 // whose share they are in the audience of, of which they can see a question
 // and answer now (sharedWith, and share.openableShared before the statement),
 // and that they have not removed from their list. The count against
@@ -192,7 +220,7 @@ function titleOf(first) {
 // meanwhile from another tab is counted). On a preview the shared half is
 // off: own conversations only.
 
-const MARK_ACTIONS = new Set(['pin', 'unpin', 'hide', 'seen']);
+const MARK_ACTIONS = new Set(['pin', 'unpin', 'hide', 'seen', 'rename']);
 const SHARE_ACTIONS = new Set(share.SHARE_ACTIONS);
 
 /**
@@ -249,7 +277,7 @@ async function pinThread(sql, authz, id, shared = false) {
     runF(sql, F`
       WITH t AS (
         SELECT id FROM mathis_threads
-        WHERE id = ${id} AND ((company_code = ${c} AND user_id = ${u} AND division = 'all')
+        WHERE id = ${id} AND ((company_code = ${c} AND user_id = ${u})
                               OR (${sharedWith(authz, F`mathis_threads`, shared)} AND NOT EXISTS (
                                     SELECT 1 FROM mathis_thread_marks h
                                     WHERE h.thread_id = mathis_threads.id AND h.user_id = ${u} AND h.company_code = ${c}
@@ -260,7 +288,7 @@ async function pinThread(sql, authz, id, shared = false) {
         JOIN mathis_threads o ON o.id = k.thread_id
         WHERE k.company_code = ${c} AND k.user_id = ${u} AND k.pinned_at IS NOT NULL
           AND k.thread_id <> ${id}
-          AND ((o.company_code = ${c} AND o.user_id = ${u} AND o.division = 'all')
+          AND ((o.company_code = ${c} AND o.user_id = ${u})
                OR (${sharedWith(authz, F`o`, share.sharingHere())} AND k.hidden_at IS NULL
                    AND NOT (k.thread_id = ANY(${skip}::bigint[]))))
       ), put AS (
@@ -289,7 +317,7 @@ async function unpinThread(sql, authz, id, shared = false) {
   const rows = await runF(sql, F`
     WITH t AS (
       SELECT id FROM mathis_threads
-      WHERE id = ${id} AND ((company_code = ${c} AND user_id = ${u} AND division = 'all')
+      WHERE id = ${id} AND ((company_code = ${c} AND user_id = ${u})
                             OR ${sharedWith(authz, F`mathis_threads`, shared)})
     ), off AS (
       UPDATE mathis_thread_marks k SET pinned_at = NULL
@@ -765,6 +793,245 @@ function pulseFor(c, authz, scope) {
   return pending;
 }
 
+// ── The chat list, window chats and search (part 2) ─────────────────────────
+
+// The grey tag on a window chat: the division's short name, for a division
+// this login still holds (none for one it no longer holds, or a personal page).
+const TAG = Object.assign({}, SHORT, {
+  timesheet: 'Timesheet', fuel: 'Fill-ups', driver: 'Driver', quarry_sales: 'Quarry Sales', safety: 'Safety',
+});
+
+/** Where a listed chat was opened, for the page: nothing for the page's own. */
+function placeOf(division, held) {
+  if (division === 'all') return {};
+  const d = division == null ? null : String(division);
+  return d && held.has(d) ? { window: true, division: d, tag: TAG[d] || d } : { window: true };
+}
+
+// "Show older": the list's `older` is the last listed chat's place in the
+// order (its updated_at in microseconds, and its id), read back exactly.
+const cursorOf = r => `${String(r.updated_us)}_${Number(r.id)}`;
+function cursorFrom(raw) {
+  const m = /^(\d{1,18})_(\d{1,18})$/.exec(String(raw == null ? '' : raw));
+  if (!m) return null;
+  const id = Number(m[2]);
+  return Number.isSafeInteger(id) && id > 0 ? { us: m[1], id } : null;
+}
+
+/**
+ * The caller's own chats, newest first. Without `windows` it is the list an
+ * older page has always had: the Mathis page's chats only (division 'all'),
+ * the newest LIST_LIMIT and every pinned one. With `windows` (the current
+ * page) the small window's chats are in it too, each with where it was
+ * opened; `before` is the next LIST_LIMIT older than a cursor (no pins
+ * added: they came with the first page), and `older` is returned while more
+ * are left. One statement, the caller's company and user in every part.
+ */
+async function ownList(sql, authz, scope, { windows = false, before = null } = {}) {
+  const { F, runF } = share._share;
+  const c = authz.companyCode, u = authz.userId;
+  const held = new Set(scope || []);
+  // Without ?windows, the Mathis page's own chats only (literal SQL, no values).
+  const pageOnly = { o: windows ? F`` : F`AND o.division = 'all'`, t: windows ? F`` : F`AND t.division = 'all'` };
+  const rows = await runF(sql, F`
+      WITH newest AS (
+        SELECT id FROM mathis_threads
+        WHERE company_code = ${c} AND user_id = ${u}
+          ${windows ? F`` : F`AND division = 'all'`}
+          ${before ? F`AND ((EXTRACT(EPOCH FROM updated_at) * 1000000)::bigint, id) < (${before.us}::bigint, ${before.id}::bigint)` : F``}
+        ORDER BY updated_at DESC, id DESC
+        LIMIT ${windows ? LIST_LIMIT + 1 : LIST_LIMIT}
+      ), pins AS (
+        SELECT k.thread_id AS id
+        FROM mathis_thread_marks k
+        JOIN mathis_threads o ON o.id = k.thread_id
+        WHERE k.company_code = ${c} AND k.user_id = ${u}
+          AND k.pinned_at IS NOT NULL
+          AND o.company_code = ${c} AND o.user_id = ${u}
+          ${pageOnly.o}
+        ORDER BY k.pinned_at DESC, k.thread_id DESC
+        LIMIT ${PIN_LIMIT}
+      )
+      SELECT t.id, t.updated_at, t.division, t.title,
+             (EXTRACT(EPOCH FROM t.updated_at) * 1000000)::bigint AS updated_us,
+             (p.id IS NOT NULL) AS pinned,
+             (t.id IN (SELECT id FROM newest)) AS in_page,
+             (SELECT m.content FROM mathis_messages m
+               WHERE m.thread_id = t.id AND m.role = 'user'
+               ORDER BY m.id ASC LIMIT 1) AS first_question,
+             (SELECT COUNT(*) FROM mathis_messages m
+               WHERE m.thread_id = t.id AND m.role = 'user') AS questions
+      FROM mathis_threads t
+      LEFT JOIN pins p ON p.id = t.id
+      WHERE t.company_code = ${c} AND t.user_id = ${u}
+        ${pageOnly.t}
+        AND (t.id IN (SELECT id FROM newest)${before ? F`` : F` OR p.id IS NOT NULL`})
+      ORDER BY t.updated_at DESC, t.id DESC
+    `);
+  let list = rows || [];
+  let older = null;
+  if (windows) {
+    // One more than a page was read, to know whether there are older ones:
+    // the extra row is dropped (kept only as a pin on the first page).
+    const inPage = list.filter(r => r.in_page === true);
+    if (inPage.length > LIST_LIMIT) {
+      const extra = inPage[LIST_LIMIT];
+      older = cursorOf(inPage[LIST_LIMIT - 1]);
+      list = list.filter(r => r !== extra || (!before && r.pinned === true));
+    }
+  }
+  const threads = list
+    // A thread whose first turn failed has no words; there is nothing to
+    // reopen and nothing to name it by.
+    .filter(r => Number(r.questions) > 0)
+    .map(r => Object.assign({
+      id: Number(r.id),
+      // The owner's own list only: the stored title, else the first question.
+      title: (typeof r.title === 'string' && r.title.trim()) ? r.title.trim() : titleOf(r.first_question),
+      questions: Number(r.questions),
+      updatedAt: r.updated_at,
+      // Always a boolean: its presence is how the page knows this server
+      // keeps pins.
+      pinned: r.pinned === true,
+    }, windows && r.division !== undefined ? placeOf(r.division, held) : {}));
+  return { threads, older };
+}
+
+/** The words of a search, and the tsquery made from them (letters and digits only). */
+function searchOf(raw) {
+  const q = typeof raw === 'string' ? raw.trim() : '';
+  if (q.length < 2 || q.length > SEARCH_CHARS) return null;
+  const words = [...new Set((q.toLowerCase().match(/[\p{L}\p{N}]+/gu) || []))].slice(0, 8);
+  if (!words.length) return null;
+  return { words, query: words.map((w, i) => (i === words.length - 1 ? `${w}:*` : w)).join(' & ') };
+}
+
+const ATTACHED_LINE = /^\s*\[Attached: .*\]\s*$/;
+const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// An answer's marks as the page draws them (part 1b, mathis.js mdTree): a
+// table's dash row or a rule is no words; a heading's hashes, a list's mark
+// and a quote's > are not words either.
+const MARK_ONLY_LINE = /^\s*(?:\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)*\|?|(?:[-*_]\s*){3,})\s*$/;
+const LINE_MARKS = /^\s*(?:>\s*)*(?:#{1,6}\s+|(?:[-*+]|\d{1,9}[.)])\s+)?/;
+
+/**
+ * A message's words around the first search word in them, at most
+ * SNIPPET_CHARS with its … marks: plain words, as Copy gives them (part
+ * 1b), spaces folded: no attachment lines, no table, heading, list or
+ * emphasis marks, and a link or a picture as its words alone, never where
+ * it points.
+ */
+function snippetOf(content, words) {
+  const text = String(content == null ? '' : content).split('\n')
+    .filter(l => !ATTACHED_LINE.test(l) && !MARK_ONLY_LINE.test(l))
+    .map(l => l.replace(LINE_MARKS, ''))
+    .join(' ')
+    .replace(/!?\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
+    .replace(/[*_`#>|]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (text.length <= SNIPPET_CHARS) return text;
+  let at = -1;
+  for (const w of words || []) {
+    // The start of the word as typed, near enough for "runways" to find "runway".
+    const stem = w.length > 5 ? w.slice(0, w.length - 2) : w;
+    const m = new RegExp(`(?<![\\p{L}\\p{N}])${escRe(stem)}`, 'iu').exec(text);
+    if (m && (at < 0 || m.index < at)) at = m.index;
+  }
+  let start = at > 50 ? at - 50 : 0;
+  if (start > 0) {
+    const sp = text.indexOf(' ', start);
+    if (sp >= 0 && sp < at) start = sp + 1;
+  }
+  const pre = start > 0 ? '…' : '';
+  const room = SNIPPET_CHARS - pre.length;
+  if (start + room >= text.length) return pre + text.slice(start);
+  let body = text.slice(start, start + room - 1);
+  const sp = body.lastIndexOf(' ');
+  if (sp > room / 2) body = body.slice(0, sp);
+  return pre + body.trimEnd() + '…';
+}
+
+/**
+ * Search the caller's own chats (GET ?search=): up to SEARCH_HITS, newest
+ * first. Three reads, each with the caller's company and user in its WHERE:
+ *   1. the ids and roles of matching messages (never words), newest chats
+ *      first, at most SEARCH_READ;
+ *   2. for a chat matched only by answers, whether each such answer is
+ *      shown to this login now (share.ownerVerdict, the same judgement GET
+ *      ?id makes; a few chats at a time): a question always matches, an
+ *      answer only when shown, so a held answer is never matched or quoted;
+ *   3. the words of the one message picked per chat, for its snippet.
+ * A hit says only that the chat matched, never which kind of message or why.
+ * → [{ id, title, updatedAt, snippet, window?, division?, tag? }]
+ */
+async function searchChats(sql, authz, scope, words, query) {
+  const c = authz.companyCode, u = authz.userId;
+  const found = await sql`
+    SELECT m.id, m.thread_id, m.role
+    FROM mathis_messages m
+    JOIN mathis_threads t ON t.id = m.thread_id
+    WHERE t.company_code = ${c} AND t.user_id = ${u}
+      AND to_tsvector('english', m.content) @@ to_tsquery('english', ${query})
+    ORDER BY t.updated_at DESC, t.id DESC, m.id ASC
+    LIMIT ${SEARCH_READ}
+  `;
+  const byThread = new Map();
+  for (const r of found || []) {
+    const tid = Number(r.thread_id), mid = Number(r.id);
+    if (!Number.isSafeInteger(tid) || !Number.isSafeInteger(mid)) continue;
+    if (!byThread.has(tid)) byThread.set(tid, []);
+    byThread.get(tid).push({ id: mid, role: r.role === 'user' ? 'user' : 'assistant' });
+  }
+  const picked = [];   // [{ threadId, messageId }], newest chat first
+  const order = [...byThread.keys()];
+  const BATCH = 8;
+  for (let i = 0; i < order.length && picked.length < SEARCH_HITS; i += BATCH) {
+    const chunk = order.slice(i, i + BATCH);
+    const verdicts = await Promise.all(chunk.map(tid => {
+      const ms = byThread.get(tid);
+      if (ms.some(m => m.role === 'user')) return null;
+      return share.ownerVerdict(sql, authz, tid).catch(err => {
+        console.error('[mathis-module] search check failed:', err.message);
+        return false;
+      });
+    }));
+    chunk.forEach((tid, j) => {
+      if (picked.length >= SEARCH_HITS) return;
+      const ms = byThread.get(tid);
+      const q = ms.find(m => m.role === 'user');
+      if (q) { picked.push({ threadId: tid, messageId: q.id }); return; }
+      const v = verdicts[j];
+      if (!v) return;
+      const a = ms.find(m => share.answerState(v, m.id) === 'shown');
+      if (a) picked.push({ threadId: tid, messageId: a.id });
+    });
+  }
+  if (!picked.length) return [];
+  const rows = await sql`
+    SELECT m.id, m.thread_id, m.content, t.title, t.division, t.updated_at,
+           (SELECT f.content FROM mathis_messages f
+             WHERE f.thread_id = t.id AND f.role = 'user'
+             ORDER BY f.id ASC LIMIT 1) AS first_question
+    FROM mathis_messages m
+    JOIN mathis_threads t ON t.id = m.thread_id
+    WHERE m.id = ANY(${picked.map(p => p.messageId)}::bigint[])
+      AND t.company_code = ${c} AND t.user_id = ${u}
+  `;
+  const got = new Map((rows || []).map(r => [Number(r.id), r]));
+  const held = new Set(scope || []);
+  const hits = [];
+  for (const p of picked) {
+    const r = got.get(p.messageId);
+    if (!r || Number(r.thread_id) !== p.threadId) continue;
+    hits.push(Object.assign({
+      id: p.threadId,
+      title: (typeof r.title === 'string' && r.title.trim()) ? r.title.trim() : titleOf(r.first_question),
+      updatedAt: r.updated_at,
+      snippet: snippetOf(r.content, words),
+    }, placeOf(r.division, held)));
+  }
+  return hits;
+}
+
 /** A stored message's id and turn number, where they are whole numbers. */
 function messageIds(m) {
   const out = {};
@@ -893,6 +1160,30 @@ module.exports = async (req, res) => {
     // page says it showed (endId, optional).
     const endId = b.action === 'seen' && b.endId != null ? bodyIdFrom(b.endId) : null;
     if (b.action === 'seen' && b.endId != null && !endId) return res.status(400).json({ error: 'endId must be a message id' });
+    // Rename (part 2): the caller's own chat only, window chats too, never
+    // one shared with them. Off on a preview deploy, which saves nothing new
+    // to the live database. A title holding a figure is refused with the
+    // words to underline (refused, indexed into typed).
+    if (b.action === 'rename') {
+      if (!share.tracksHere()) return res.status(403).json({ error: RENAME_OFF });
+      const named = title_.renameTitle(b.title);
+      if (!named.title) {
+        return res.status(400).json(Object.assign({ error: named.error },
+          named.refused ? { refused: named.refused, typed: named.typed } : {}));
+      }
+      try {
+        const done = await sql`
+          UPDATE mathis_threads SET title = ${named.title}, title_by = 'person'
+          WHERE id = ${tid} AND company_code = ${authz.companyCode} AND user_id = ${authz.userId}
+          RETURNING id
+        `;
+        if (!done.length) return res.status(404).json({ error: NOT_AVAILABLE });
+        return res.status(200).json({ ok: true, id: tid, title: named.title });
+      } catch (err) {
+        console.error('[mathis-module] rename failed:', err.message);
+        return res.status(503).json({ error: 'Could not rename that just now.' });
+      }
+    }
     try {
       if (b.action === 'hide') {
         if (!(await share.hideShared(sql, authz, tid))) return res.status(404).json({ error: NOT_AVAILABLE });
@@ -1010,6 +1301,20 @@ module.exports = async (req, res) => {
     return res.status(200).json(Object.assign(share.shareTargets(authz), { sharing: share.sharingHere() }));
   }
 
+  // ── Search the caller's own chats (part 2) ───────────────────────────────
+  // Read-only, so on every deploy; the caller's own chats only, never one
+  // shared with them.
+  if (req.method === 'GET' && req.query && req.query.search != null && req.query.search !== '') {
+    const want = searchOf(Array.isArray(req.query.search) ? req.query.search[0] : req.query.search);
+    if (!want) return res.status(400).json({ error: `Type 2 to ${SEARCH_CHARS} characters to search your chats.` });
+    try {
+      return res.status(200).json({ hits: await searchChats(sql, authz, scope, want.words, want.query) });
+    } catch (err) {
+      console.error('[mathis-module] search failed:', err.message);
+      return res.status(503).json({ error: 'Could not search your chats just now.' });
+    }
+  }
+
   // ── One conversation's words ──────────────────────────────────────────────
   if (id) {
     try {
@@ -1023,7 +1328,7 @@ module.exports = async (req, res) => {
       // so this statement can never return another user's words even if the
       // one above were removed.
       const msgs = await sql`
-        SELECT m.id, m.role, m.content, m.created_at, m.turn_no
+        SELECT m.id, m.role, m.content, m.created_at, m.turn_no, m.division
         FROM mathis_messages m
         JOIN mathis_threads t ON t.id = m.thread_id
         WHERE m.thread_id = ${id}
@@ -1076,7 +1381,10 @@ module.exports = async (req, res) => {
             role: m.role === 'user' ? 'user' : 'assistant',
             content: words(m.role, String(m.content == null ? '' : m.content)),
             createdAt: m.created_at,
-          }, messageIds(m))).reverse(),
+          }, messageIds(m),
+          // Where each turn was asked ('all' on the Mathis page), part 2: a
+          // small window does not carry on a chat that went on there.
+          typeof m.division === 'string' && m.division ? { division: m.division } : {})).reverse(),
         olderNotShown: msgs.length >= MESSAGE_LIMIT,
       }, mine ? { turns: mine.turns } : {}, mine && mine.share ? {
         share: share.ownShareView(mine.share, window, mine.turns, msgs.length >= MESSAGE_LIMIT),
@@ -1088,63 +1396,37 @@ module.exports = async (req, res) => {
     }
   }
 
-  // ── The caller's conversations from the Mathis page ───────────────────────
-  // Only 'all' threads: a conversation started on the paving page belongs to
-  // the paving page's panel, and reopening it here would carry on a paving
-  // conversation with the whole company in scope.
+  // ── The caller's conversations ────────────────────────────────────────────
+  // Without ?windows (an older page): only 'all' threads, the list such a
+  // page has always had. With it (the current page, part 2): the small
+  // window's chats too, each with the division it was opened in where this
+  // login still holds it. One opened here carries on with the page's reach
+  // (api/ai/mathis.js says why that is safe); sharing stays the page's own.
   //
   // The newest LIST_LIMIT, and with them every one the caller pinned (at most
   // PIN_LIMIT, the most recently pinned first), however old: one list in
   // today's order, newest first. A pinned one older than the newest 60 lands
   // at the end, so a page from before pins (which ignores `pinned`) sees the
   // same list with those few added after it. The Pinned section is the page's
-  // own sort; the site plan is handed this order unchanged.
+  // own sort; the site plan is handed this order unchanged. `older` (with
+  // ?windows) is the cursor for the next LIST_LIMIT, sent back as ?before=.
+  const windows = Boolean(req.query && req.query.windows);
+  const beforeRaw = req.query && req.query.before;
+  const before = windows && beforeRaw != null && beforeRaw !== '' ? cursorFrom(beforeRaw) : null;
+  if (windows && beforeRaw != null && beforeRaw !== '' && !before) return res.status(400).json({ error: 'before must be the list\'s own older value' });
   try {
-    const rows = await sql`
-      WITH newest AS (
-        SELECT id FROM mathis_threads
-        WHERE company_code = ${authz.companyCode} AND user_id = ${authz.userId}
-          AND division = 'all'
-        ORDER BY updated_at DESC, id DESC
-        LIMIT ${LIST_LIMIT}
-      ), pins AS (
-        SELECT k.thread_id AS id
-        FROM mathis_thread_marks k
-        JOIN mathis_threads o ON o.id = k.thread_id
-        WHERE k.company_code = ${authz.companyCode} AND k.user_id = ${authz.userId}
-          AND k.pinned_at IS NOT NULL
-          AND o.company_code = ${authz.companyCode} AND o.user_id = ${authz.userId}
-          AND o.division = 'all'
-        ORDER BY k.pinned_at DESC, k.thread_id DESC
-        LIMIT ${PIN_LIMIT}
-      )
-      SELECT t.id, t.updated_at,
-             (p.id IS NOT NULL) AS pinned,
-             (SELECT m.content FROM mathis_messages m
-               WHERE m.thread_id = t.id AND m.role = 'user'
-               ORDER BY m.id ASC LIMIT 1) AS first_question,
-             (SELECT COUNT(*) FROM mathis_messages m
-               WHERE m.thread_id = t.id AND m.role = 'user') AS questions
-      FROM mathis_threads t
-      LEFT JOIN pins p ON p.id = t.id
-      WHERE t.company_code = ${authz.companyCode} AND t.user_id = ${authz.userId}
-        AND t.division = 'all'
-        AND (t.id IN (SELECT id FROM newest) OR p.id IS NOT NULL)
-      ORDER BY t.updated_at DESC, t.id DESC
-    `;
-    const threads = rows
-      // A thread whose first turn failed has no words; there is nothing to
-      // reopen and nothing to name it by.
-      .filter(r => Number(r.questions) > 0)
-      .map(r => ({
-        id: Number(r.id),
-        title: titleOf(r.first_question),
-        questions: Number(r.questions),
-        updatedAt: r.updated_at,
-        // Always a boolean: its presence is how the page knows this server
-        // keeps pins.
-        pinned: r.pinned === true,
-      }));
+    const { threads, older } = await ownList(sql, authz, scope, { windows, before });
+    // "Show older": the next page of the caller's own chats, with who can
+    // read each of their shared ones; nothing shared with them.
+    if (before) {
+      try {
+        const mine = await share.ownShares(sql, authz, threads.map(t => t.id));
+        for (const t of threads) if (mine.has(t.id)) t.share = mine.get(t.id);
+      } catch (err) {
+        console.error('[mathis-module] sharing read failed:', err.message);
+      }
+      return res.status(200).json(Object.assign({ threads }, older ? { older } : {}));
+    }
     // Sharing, beside the list and never in it: who can read each of the
     // caller's own shared ones (one statement, the owner's own rows), and
     // the conversations shared with them (../lib/mathis-share.js
@@ -1155,12 +1437,19 @@ module.exports = async (req, res) => {
       const mine = await share.ownShares(sql, authz, threads.map(t => t.id));
       const theirs = share.sharingHere() ? await share.sharedList(sql, authz) : { list: [], unseen: 0 };
       for (const t of threads) if (mine.has(t.id)) t.share = mine.get(t.id);
+      // Named by the first question the reader may see (titleOf), never by
+      // the owner's stored title.
       out.sharedWithMe = theirs.list.map(x => ({
         id: x.id, title: titleOf(x.firstQuestion), owner: x.owner, sharedAt: x.sharedAt, pinned: x.pinned, isNew: x.isNew,
       }));
       out.sharedUnseen = theirs.unseen;
     } catch (err) {
       console.error('[mathis-module] sharing read failed:', err.message);
+    }
+    if (windows) {
+      if (older) out.older = older;
+      // Whether Rename saves here (false on a preview, which says so).
+      out.renaming = share.tracksHere();
     }
     return res.status(200).json(out);
   } catch (err) {
@@ -1181,6 +1470,12 @@ module.exports.jobMeans      = jobMeans;
 module.exports.FIGURE_LABEL  = LABEL;
 module.exports.FIGURE_ONE    = ONE;
 module.exports.SHORT         = SHORT;
+module.exports.TAG           = TAG;
+module.exports.SEARCH_HITS   = SEARCH_HITS;
+module.exports.SNIPPET_CHARS = SNIPPET_CHARS;
+module.exports.RENAME_OFF    = RENAME_OFF;
+module.exports.snippetOf     = snippetOf;
+module.exports.searchOf      = searchOf;
 // The pulse's limits, clock and kept answers. Tests change them; nothing else should.
 module.exports.pulse = { PULSE, clock: pulseClock, cache: pulseCache, keyFor: pulseKey, readable, ACTIVE_STATUSES };
 // The morning list's limits, clock and kept parts. Tests change them; nothing else should.

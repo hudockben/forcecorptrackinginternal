@@ -2571,6 +2571,24 @@ ALTER TABLE mathis_usage ADD COLUMN IF NOT EXISTS people_lookups INTEGER NOT NUL
 ALTER TABLE mathis_threads ADD COLUMN IF NOT EXISTS seed_thread_id BIGINT;
 ALTER TABLE mathis_threads ADD COLUMN IF NOT EXISTS seed_through_turn INTEGER;
 
+-- A chat's title (Mathis, part 2): a few plain words made once when a
+-- question starts it (api/lib/mathis-title.js) or typed by its owner with
+-- Rename. title_by says which: 'auto' or 'person' (checked in code, never a
+-- list here). NULL until there is one, and the list then shows the first
+-- question. Only the owner's own list reads it: a shared view always names
+-- a chat by its first question the reader may see. Written only on the live
+-- site, and never holds a figure (api/lib/mathis-words.js).
+ALTER TABLE mathis_threads ADD COLUMN IF NOT EXISTS title TEXT;
+ALTER TABLE mathis_threads ADD COLUMN IF NOT EXISTS title_by TEXT;
+
+-- Search over a person's own chats (GET /api/ai/mathis-module?search=): the
+-- words of each message, English stemming. The search always joins back to
+-- the owner's company and user, and a held answer is never matched.
+-- Built concurrently first by scripts/run-schema.js (PREBUILT_INDEXES), so
+-- this line finds it there, and builds it only where that could not be done.
+CREATE INDEX IF NOT EXISTS idx_mathis_messages_fts
+  ON mathis_messages USING GIN (to_tsvector('english', content));
+
 -- ─────────────────────────────────────────────────
 -- MATHIS GAPS — the questions it could not answer
 --

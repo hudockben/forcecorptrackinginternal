@@ -179,6 +179,7 @@
     var fresh = state.threadId !== id;
     state.threadId = id;
     try { sessionStorage.setItem(threadKey(state.division), String(id)); } catch (e) {}
+    drawFullLink();
     // The module page lists conversations beside the panel; a new one should
     // appear there without a reload. A page callback that throws is the
     // page's problem, never a lost answer.
@@ -189,6 +190,17 @@
   function forgetThread() {
     state.threadId = null;
     try { sessionStorage.removeItem(threadKey(state.division)); } catch (e) {}
+    drawFullLink();
+  }
+  /* "Full page" (part 2): the Mathis page with this window's chat open on
+   * it (mathis.html?chat=<id>), where it carries on with the page's reach;
+   * the page itself when no chat is open. Drawn whenever the chat changes,
+   * and again on a press, so the link is never an earlier chat's. */
+  function drawFullLink() {
+    var full = panel && panel.querySelector('.mathis-full');
+    if (!full) return;
+    var id = Number(state.threadId);
+    full.setAttribute('href', Number.isSafeInteger(id) && id > 0 ? 'mathis.html?chat=' + id : 'mathis.html');
   }
   /* Conversations the page has deleted in this tab. Never remembered again. */
   var droppedThreads = [];
@@ -2240,7 +2252,7 @@
       // about the person's own entries, where there is nothing wider to ask:
       // left out there, or on the Safety Center built hidden (drawMode).
       (host || (isPersonalPage() && !modeMayChange()) ? '' :
-        '<a class="mathis-full" href="mathis.html" title="Open the full Mathis page"' +
+        '<a class="mathis-full" href="mathis.html" title="Open this chat on the full Mathis page"' +
         (isPersonalPage() ? ' hidden' : '') + '>full page</a>') +
       '<button class="mathis-x" type="button" aria-label="Close">&times;</button></div>' +
       '<div class="mathis-log" id="mathis-log"></div>' +
@@ -2299,6 +2311,8 @@
     panel.addEventListener('dragleave', onDragLeave);
     panel.addEventListener('drop', onDrop);
     panel.querySelector('.mathis-x').onclick = toggle;
+    var fullLink = panel.querySelector('.mathis-full');
+    if (fullLink) fullLink.addEventListener('click', drawFullLink);
     // The Safety Center's tab redrawn from the server's answer: the panel
     // follows at once, open or shut.
     try {
@@ -3046,6 +3060,19 @@
       var t = j && j.thread;
       var theirs = t && typeof t.division === 'string' && t.division ? t.division : null;
       if (r.status !== 200 || !j || !Array.isArray(j.messages) || (theirs && theirs !== d)) { fallBack(); return; }
+      // Carried on on the Mathis page (part 2), with the page's reach: its
+      // turns there are not this page's to show, nor to carry on from, so
+      // a new chat starts here, as on another division's page.
+      var wider = j.messages.some(function (m) {
+        return m && typeof m.division === 'string' && m.division && m.division !== d;
+      });
+      if (wider) {
+        if (state.busy) { fallBack(); return; }
+        forgetThread();
+        at.className = 'mathis-msg it mathis-note';
+        at.textContent = 'That chat carried on on the full Mathis page, so a new one starts here.';
+        return;
+      }
       if (j.messages.length) replayMessages(id, j.messages, { before: at });
       if (at.parentNode) at.parentNode.removeChild(at);
     }, fallBack);
@@ -3258,6 +3285,7 @@
     if (whereEl) whereEl.textContent = (d && !isPersonalPage()) ? divisionName(d) : 'your entries';
     var full = panel.querySelector('.mathis-full');
     if (full) full.hidden = isPersonalPage();
+    drawFullLink();
     drawClip();
   }
 
@@ -3275,6 +3303,7 @@
       if (state.division !== d) {
         state.division = d;
         state.threadId = loadThread(d);
+        drawFullLink();
         clearLog();
         greet();
         // The conversation this tab was in here: its earlier words under

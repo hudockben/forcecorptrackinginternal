@@ -78,6 +78,8 @@ const signals_  = require('../lib/mathis-signals');
 // Where this login can put a file, and files attached earlier (docs8 A).
 const library_  = require('../lib/mathis-library');
 const files_    = require('../lib/mathis-actions/files');
+// A new chat's few-word title, made beside the answer from the question alone (part 2).
+const title_    = require('../lib/mathis-title');
 const md_       = require('../lib/mathis-md');
 const PO_GENERAL = require('../lib/auth').PO_GENERAL_DIVISION;
 
@@ -1002,14 +1004,22 @@ module.exports = async (req, res) => {
   // rather than leave its words on screen as if they were still in mind.
   // Never set when the check itself failed: that thread may well exist.
   let threadReset = false;
-  // Which page's list a new thread belongs to. The Mathis page's threads are
-  // 'all' even when this login answers in personal mode there (a field-only
-  // login), so the page can list them and pick them up again on a reload.
-  // It is where the thread was opened, never what it may read: every turn
-  // re-derives its scope from roles re-read above, and the page's list only
-  // ever shows threads opened on the page, so none crosses from a division
-  // panel into it. Messages keep the scope that produced them (below).
+  // Where a new thread was opened: 'all' on the Mathis page (even when this
+  // login answers in personal mode there, a field-only login), else the
+  // window's division (NULL for a personal page). It is where the thread was
+  // opened, never what it may read: every turn re-derives its scope from the
+  // roles re-read above and from where THIS question is asked. So a window
+  // chat opened on the Mathis page (part 2: the page's list shows them, with
+  // their division) carries on there with the page's reach, and its earlier
+  // answers are judged again for this login (ownerVerdict) whenever they are
+  // shown. The window itself still starts fresh on another division's page
+  // (mathis.js toggle), so a paving chat never carries into a quarry answer.
+  // Sharing, share seeds and follow-ups stay the page's own ('all').
+  // Messages keep the scope that produced them (below).
   const threadDivision = askedAll ? 'all' : division;
+  // Set when this turn made the thread: its question is the first, and the
+  // chat gets a title made from it (title_, live site only).
+  let threadMade = false;
   // A Mathis-page conversation that follows a shared one (PR 6): which, and
   // up to which of its turns. Read in its own statement, so the ownership
   // statement keeps its exact text; read for a panel's request too, which
@@ -1053,6 +1063,7 @@ module.exports = async (req, res) => {
       `;
       threadId = Number(created[0].id);
       threadOwned = true;
+      threadMade = true;
     } else {
       const prior = await sql`
         SELECT id, role, content FROM mathis_messages
@@ -1079,6 +1090,7 @@ module.exports = async (req, res) => {
     console.error('[mathis] thread read/write failed:', err.message);
     threadId = null;
     threadOwned = false;
+    threadMade = false;
     history = [];
     historyIds = [];
     replayedAnswerIds = [];
@@ -1594,6 +1606,12 @@ module.exports = async (req, res) => {
     console.error('[mathis] client init failed:', err.message);
     return sink.error('Mathis could not answer that just now.', 502);
   }
+  // A new chat's title (part 2): one small call beside the answer, given
+  // the question alone (no attachment lines, no answer), settled within two
+  // seconds whatever the model does; written after the turn (titleWritten).
+  // Only where it would be kept: the live site, with the thread this turn made.
+  const titleAsk = threadMade && threadOwned && share_.tracksHere() && title_.titlesHere()
+    ? title_.autoTitle(client, message) : null;
 
   // What this turn draws on, call by call (../lib/mathis-share.js). Written
   // with the turn; never sent to the model or the browser, and nothing it
@@ -2174,7 +2192,24 @@ module.exports = async (req, res) => {
     ? signals_.writeTurnStats(sql, { messageId: storedAnswerId(), companyCode: authz.companyCode,
         stats: signals_.turnStats({ calls: callLog, toolCalls: toolCallsUsed, msTotal: answeredMs, startedAt, refused, system: SYSTEM }) })
     : null));
-  const [, , taggedNow] = await Promise.all([gapsWritten, turnWritten, taggedAsk, statsWritten]);
+  // The title, once the turn is stored (a chat with no words has nothing to
+  // name): only where none is set yet, so a Rename made meanwhile stands.
+  const titleWritten = (async () => {
+    if (!titleAsk) return;
+    const made = await titleAsk;
+    await turnWritten;
+    if (!made || !stored || !stored.stored || !share_.tracksHere()) return;
+    try {
+      await sql`
+        UPDATE mathis_threads SET title = ${made}, title_by = 'auto'
+        WHERE id = ${threadId} AND company_code = ${authz.companyCode} AND user_id = ${authz.userId}
+          AND title IS NULL
+      `;
+    } catch (err) {
+      console.error('[mathis] title write failed:', err.message);
+    }
+  })();
+  const [, , taggedNow] = await Promise.all([gapsWritten, turnWritten, taggedAsk, statsWritten, titleWritten]);
 
   // The kept focus, beside the stored question (by its thread), for reading
   // feedback on narrowed answers later. Keys only: never the question text.
