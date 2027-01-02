@@ -44,6 +44,12 @@
  *           silently; Turf's inventory the same (level 3)
  *   AR  R  + New Entry and the ✕: one op each, the server's number shown,
  *           the cost row on Job A and off it, no row write from the page
+ *   LO  R  (SFX-6) a level 1 window's whole save carrying a new ticket (it
+ *           has no + New Entry; a hand-made or older path) keeps its other
+ *           change, the new ticket not added and the window told with a plain
+ *           line; a window holding a leftover (read before leftovers were
+ *           hidden) cannot write it back by its whole save, told the same,
+ *           and a fresh window never shows one
  * The Infill Inventory reviews' findings the Trucking tab shared (G5b, R:
  * failing on dc2b4d39's build 11 pages and passing after):
  *   TK6 R  a change refused while the cursor is still in its box: the box
@@ -161,8 +167,8 @@ const PEOPLE = { l1: ['opsb.l1', 'level1'], l2: ['opsb.l2', 'level2'], l2b: ['op
 const USERS = {};
 
 async function wipe() {
-  for (const t of ['daily_tracking', 'trucking_entries', 'record_tombstones', 'record_tombstone_rejects', 'mathis_action_receipts', 'inventory_items',
-    'po_deliveries', 'purchase_orders']) {
+  for (const t of ['daily_tracking', 'trucking_entries', 'trucking_entries_cleared', 'record_tombstones', 'record_tombstone_rejects', 'mathis_action_receipts',
+    'inventory_items', 'po_deliveries', 'purchase_orders']) {
     await q(`DELETE FROM ${t} WHERE company_code = $1`, [CO]).catch(() => {});
   }
   await q('DELETE FROM blob_write_leases WHERE key LIKE $1', [CO + ':%']).catch(() => {});
@@ -201,7 +207,8 @@ async function setUp() {
   }
 }
 async function seed() {
-  for (const t of ['daily_tracking', 'trucking_entries', 'record_tombstones', 'record_tombstone_rejects', 'mathis_action_receipts', 'inventory_items']) {
+  for (const t of ['daily_tracking', 'trucking_entries', 'trucking_entries_cleared', 'record_tombstones', 'record_tombstone_rejects', 'mathis_action_receipts',
+    'inventory_items']) {
     await q(`DELETE FROM ${t} WHERE company_code = $1`, [CO]).catch(() => {});
   }
   await q('DELETE FROM app_data WHERE key LIKE $1', [CO + ':%']);
@@ -583,6 +590,48 @@ async function runPage() {
       ok('  INV-0007 off its list, INV-0008 kept', await A.page.evaluate(() => inventoryEntries.map(e => e.id).join(' ')) === 'n2');
     }
     ok('no page error', !A.errors.length && !B.errors.length, A.errors.concat(B.errors));
+  });
+
+  await section('LO R: SFX-6: a level 1 whole save adds no ticket; a window holding a leftover cannot write it back', async wins => {
+    const L1 = await open(wins, 'l1');
+    let n = L1.ctl.reqs.length;
+    // Its whole list's save (Cost Tracking's sub code delete; every edit on build 9) carrying an hours edit and a ticket it made by hand.
+    await L1.page.evaluate(() => {
+      truckingEntries.find(x => x.id === 't2').hours = '7';
+      truckingEntries.push({ id: 'l1-new', tr_number: 'TR-0099', driver: 'Test Driver One', truck_type: 'Tri-Axle 7', project_id: '', date: '2026-12-11',
+        material_hauled: 'Stone', loads: '1', hours: '2', status: 'pending', notes: '', cost_code: '', sub_code: '' });
+      saveTruckingEntries();
+    });
+    await sleep(500); await settle(L1);
+    const put = L1.ctl.resps.slice(0).find(r => r.m === 'PUT' && r.url.startsWith(TRS));
+    ok('a level 1 window\'s whole save with a new ticket: 200, the new one answered deleted', put && put.status === 200
+      && JSON.stringify(put.body.deleted) === '["l1-new"]', put && put.body);
+    ok('  its hours edit kept; the new ticket not stored, nor in the second copy', (await stored('t2')).hours === '7' && !(await stored('l1-new'))
+      && !(await q('SELECT 1 FROM trucking_entries WHERE company_code = $1 AND id = $2', [CO, 'l1-new'])).length, await stored('t2'));
+    ok('  the window says so with a plain line and drops it', (await notices(L1)).some(t => t.includes(GONE_LIST('TR-0099'))) && !(await local(L1, 'l1-new')),
+      await notices(L1));
+    // A leftover: a row of the second copy the stored list no longer holds (an old emptying save left it). A window that
+    // read it before leftovers were hidden still holds it, and its whole save carries it.
+    await q(`INSERT INTO trucking_entries (id, company_code, division, tr_number, driver, truck_type, project_id, date, loads, rate, hours, status)
+             VALUES ('lo-1', $1, $2, 'TR-0050', 'Test Driver One', 'Tri-Axle 7', '', '2026-12-09', 2, 100, 3, 'pending')`, [CO, PG.div]);
+    const A = await open(wins, 'l2');
+    ok('a fresh window never shows the leftover', !(await local(A, 'lo-1')) && await box(A, 'lo-1', 'hours').count() === 0);
+    n = A.ctl.reqs.length;
+    await A.page.evaluate(() => {
+      truckingEntries.push({ id: 'lo-1', tr_number: 'TR-0050', driver: 'Test Driver One', truck_type: 'Tri-Axle 7', project_id: '', date: '2026-12-09',
+        material_hauled: '', loads: '2.00', rate: '100.0000', hours: '5', status: 'pending', notes: '', cost_code: '', sub_code: '' });
+      saveTruckingEntries();
+    });
+    await sleep(500); await settle(A);
+    const put2 = A.ctl.resps.slice(0).find(r => r.m === 'PUT' && r.url.startsWith(TRS));
+    ok('a window holding it saves its whole list: 200, the leftover answered deleted, not put back', put2 && put2.status === 200
+      && JSON.stringify(put2.body.deleted) === '["lo-1"]' && !(await stored('lo-1')), put2 && put2.body);
+    ok('  the window says so and drops it; the save set it aside (kept whole, no longer in the second copy)',
+      (await notices(A)).some(t => t.includes(GONE_LIST('TR-0050'))) && !(await local(A, 'lo-1'))
+      && !(await q('SELECT 1 FROM trucking_entries WHERE company_code = $1 AND id = $2', [CO, 'lo-1'])).length
+      && (await q('SELECT 1 FROM trucking_entries_cleared WHERE company_code = $1 AND id = $2', [CO, 'lo-1'])).length === 1, await notices(A));
+    await q('DELETE FROM trucking_entries_cleared WHERE company_code = $1', [CO]);
+    ok('no page error', !L1.errors.length && !A.errors.length, L1.errors.concat(A.errors));
   });
 
   await section('AR R: + New Entry and the ✕: one op each, the cost row on and off Job A', async wins => {

@@ -2164,7 +2164,7 @@ const setLevel = (who, level) => q('UPDATE users SET division_roles = $2::jsonb 
 
   // ── PR 1 review (each failing before the fix) ──
   const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-  await section('[44] R a leftover this page showed (its cost row on Job A), set aside by another login\'s add, then its job changed here: answered not found, so its row is kept and still saved (PR 1 review F1)', async () => {
+  await section('[44] R a leftover an older window showed (its cost row on Job A), set aside by another login\'s add, then its job changed there: answered not found, so its row is kept and still saved (PR 1 review F1); a page loaded now shows no leftover (SFX-6)', async () => {
     // A stored [] beside second-copy rows the read shows: the leftovers PR 1 keeps whole and tombstones.
     await putKey(TRUCK_KEY, []);
     for (const [id, n, row] of [['t1', 1, 'lk1'], ['t3', 3, 'lk3']]) {
@@ -2173,9 +2173,17 @@ const setLevel = (who, level) => q('UPDATE users SET division_roles = $2::jsonb 
                VALUES ($1, $2, $3, $4, 'Test Driver One', 'Tri-Axle 7', 'job-a', '2026-12-10', 'Stone', 3, 100, 8, 'pending', 'Haul', 'Stone', $5)`,
         [id, CO, D, 'TR-000' + n, row]);
     }
+    // SFX-6: a page loaded now shows neither (a stored list is the list, even an empty one).
+    const F = page('l3');
+    await F.load();
+    ok('a page loaded beside the stored [] shows neither leftover (SFX-6)', F.tickets().length === 0, F.tickets().map(t => t.id));
+    // A window that loaded before leftovers were hidden (an open build-11 tab still holds them), played by its load with
+    // no list row stored (the second copy is then the list), the [] stored back after.
+    await q('DELETE FROM app_data WHERE key = $1', [CO + ':' + TRUCK_KEY]);
     const A = page('l3');
     await A.load();
-    ok('(the page shows t1 and t3, their rows on Job A)', same(A.tickets().map(t => t.id).sort(), ['t1', 't3']) && Boolean(A.row('lk1')), A.tickets().map(t => t.id));
+    await putKey(TRUCK_KEY, []);
+    ok('(the older window shows t1 and t3, their rows on Job A)', same(A.tickets().map(t => t.id).sort(), ['t1', 't3']) && Boolean(A.row('lk1')), A.tickets().map(t => t.id));
     const add = await call('POST', `/api/trucking?division=${D}`, { rid: 'other.k1.f1', op: 'add',
       ticket: { id: 'n9', driver: 'Test Driver One', truck_type: 'Tri-Axle 7', project_id: '' } }, 'l3b');
     const tombs = await q(`SELECT record_id, via FROM record_tombstones WHERE company_code = $1 AND kind = 'trucking_ticket' ORDER BY record_id`, [CO]);

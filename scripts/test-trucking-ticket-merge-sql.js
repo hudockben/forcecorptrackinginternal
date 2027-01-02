@@ -86,6 +86,10 @@
  *       empty-list check the same; outside the four (Dust) the division's
  *       own level: level 3, admin and a platform admin empty the list, below
  *       that refused, a sales setting there no access
+ *   T56 below level 2 (level 1, sales) a whole save adds no ticket either
+ *       (noAdds, SFX-6), beside T33, T38, T41 and T54: a new ticket is
+ *       answered deleted and logged 'not-added', the rest of the save lands;
+ *       a deleted ticket it still holds stays deleted, logged 'deleted'
  *
  * Run: PG_TEST_URL=postgres://user:pw@localhost/some_test_db node scripts/test-trucking-ticket-merge-sql.js
  *      (schema applied first: auth-schema.sql then neon-schema.sql)
@@ -1578,11 +1582,62 @@ async function t54() {
     && same((await ticketsOf('dust')).map(t => t.id).sort(), ['S1', 'S2', 'S7']), [dustHalf3.r.statusCode, dustHalf3.r.body]);
 }
 
+async function t56() {
+  console.log('\nT56 below level 2 a whole save adds no ticket either (noAdds), beside T33, T38, T41 and T54');
+  const tombsNone = async ids => (await Promise.all(ids.map(id => tombOf('trucking_ticket', T_KEY, id)))).every(t => !t);
+  const answerOf = async id => (await rejectsOf('turf')).filter(r => r.record_id === id).map(r => r.answer);
+  for (const as of ['t_l1', 't_sales']) {
+    // Beside T33: the last ticket deleted by another tab; this tab still holds it, and a new one.
+    await H.clean();
+    await put('turf', [ticket('X', { project_id: '' })], { as: 't_l2' });
+    const holder = await oldTab(as);
+    const b = await oldTab('t_l2b');
+    b.tickets.splice(0, 1);
+    const sb = await save(b);
+    holder.tickets.push(ticket('Y', { tr_number: 'TR-0002', project_id: '' }));
+    const sh = await save(holder);
+    ok(`${as}, beside T33: a tab still holding the deleted last ticket, with a new one: 200; both answered deleted; X stays deleted (its tombstone answers it, never 'not-added'), Y not added (logged not-added)`,
+      sb.status === 200 && sh.status === 200 && same((sh.body.deleted || []).slice().sort(), ['X', 'Y']) && (await ticketsOf('turf')).length === 0
+      && !(await mirrorOf('Y')) && !(await answerOf('X')).includes('not-added') && same(await answerOf('Y'), ['not-added']),
+      [sh, await ticketsOf('turf'), await rejectsOf('turf')]);
+    // Beside T38: a list emptied by a level 2 save; a build 9 tab of this login holding its ticket and a new one.
+    await H.clean();
+    await put('turf', [ticket('E', { project_id: '' })], { as: 'admin' });
+    const nine = await oldTab(as, { rev: '9' });
+    const emptied = await put('turf', [], { as: 't_l2' });
+    nine.tickets.push(ticket('F', { tr_number: 'TR-0002', project_id: '' }));
+    const s9 = await save(nine);
+    ok(`${as}, beside T38: after a level 2 save emptied the list, a build 9 tab holding E and a new F: both answered deleted; E stays deleted, F not added (logged not-added)`,
+      emptied.statusCode === 200 && s9.status === 200 && same((s9.body.deleted || []).slice().sort(), ['E', 'F']) && (await ticketsOf('turf')).length === 0
+      && !(await answerOf('E')).includes('not-added') && same(await answerOf('F'), ['not-added']), [s9, await rejectsOf('turf')]);
+    // Beside T41: a save that leaves one out and adds one: the left-out kept (with its row), the new one not added.
+    await H.clean();
+    await seedRow({ row_id: 'r-b1', project_id: 'job-100' });
+    await put('turf', [ticket('B1', { tr_row_id: 'r-b1' }), ticket('B2', { tr_number: 'TR-0002', project_id: '' })], { as: 'admin' });
+    const two = JSON.stringify((await ticketsOf('turf')).map(noStamps));
+    const read = (await get('turf', { as })).body.truckingEntries;
+    const mixed = await put('turf', read.filter(t => t.id === 'B2').concat([ticket('N', { tr_number: 'TR-0003', project_id: 'job-100', tr_row_id: 'r-b1' })]), { as });
+    ok(`${as}, beside T41: leaving B1 out and adding N (naming B1's row): B1 and B2 kept as stored (B1 with its row), no tombstone; N not added, nothing else links the row`,
+      mixed.statusCode === 200 && JSON.stringify((await ticketsOf('turf')).map(noStamps)) === two && await tombsNone(['B1'])
+      && (await ticketsOf('turf')).filter(t => t.tr_row_id === 'r-b1').map(t => t.id).join() === 'B1'
+      && Boolean(await rowOf('r-b1')) && same(mixed.body.deleted, ['N']) && same(await answerOf('N'), ['not-added']),
+      [mixed.statusCode, mixed.body, (await ticketsOf('turf')).map(t => t.id)]);
+    // Beside T54: ?force=1 from below level 3 on a save with a new ticket: saved as without the flag, the ticket not added.
+    await H.clean();
+    await put('turf', [ticket('A', { project_id: '' })], { as: 'admin' });
+    const readF = (await get('turf', { as })).body.truckingEntries;
+    const forced = await put('turf', readF.concat([ticket('NF', { tr_number: 'TR-0002', project_id: '' })]), { as, force: true });
+    ok(`${as}, beside T54: ?force=1 with a new ticket: 200 as without the flag; NF not added, logged not-added; A as stored`,
+      forced.statusCode === 200 && same((await ticketsOf('turf')).map(t => t.id), ['A']) && same(forced.body.deleted, ['NF'])
+      && same(await answerOf('NF'), ['not-added']), [forced.statusCode, forced.body]);
+  }
+}
+
 (async () => {
   try {
     await H.setUp();
     for (const t of [t8, t9, t10, t11, t12, t13, t14, t15, t16, t17, t18, t23, t25, t30, t31, t32, t33, t34, t35, t36, t37, t38, t39,
-      t40, t41, t42, t43, t44, t45, t46, t47, t48, t49, t50, t51, t52, t53, t54]) {
+      t40, t41, t42, t43, t44, t45, t46, t47, t48, t49, t50, t51, t52, t53, t54, t56]) {
       try { await t(); }
       catch (err) { ok(`${t.name} ran to the end`, false, err.stack); }
     }

@@ -117,7 +117,14 @@ module.exports = async (req, res) => {
       const blob = blobRows.length ? blobRows[0].value : null;
       const list = Array.isArray(blob) ? blob : [];
 
-      if (list.length > 0) {
+      // The four job divisions: a list stored, empty or not, is the list, as
+      // their saves read it (linked-entries.js listOf). A row of the second
+      // copy that no stored list holds is a leftover (an old emptying save's
+      // or a forced wipe's): never shown, so no page can save it back, and
+      // listed for an admin in Manage System → Data Check
+      // (api/company/ticket-leftovers.js). The second copy is read only
+      // where no list is stored. Other divisions: as before.
+      if (list.length > 0 || (linked.DIVISIONS.includes(division) && Array.isArray(blob))) {
         return send(list);
       }
 

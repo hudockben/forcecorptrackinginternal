@@ -491,7 +491,10 @@ function rejectRows(rejects) {
   const rows = [];
   for (const r of rejects || []) {
     if (!r || r.id === undefined || r.id === null || r.id === '') continue;
-    const row = { id: cleanText(String(r.id)), answer: r.answer === 'stale' ? 'stale' : 'deleted', payload: safePayload(r.payload) };
+    // 'not-added': an entry a login that may not add one sent in a whole
+    // save (mergeEntries' noAdds), kept here as it came, never stored.
+    const answer = r.answer === 'stale' || r.answer === 'not-added' ? r.answer : 'deleted';
+    const row = { id: cleanText(String(r.id)), answer, payload: safePayload(r.payload) };
     const k = JSON.stringify([row.id, row.answer, row.payload]);
     if (seen.has(k)) continue;
     seen.add(k);
@@ -1099,8 +1102,13 @@ const endpointNote = n => n.via !== VIA.whole;
  * `marker`, a markerOf answer the store worked out itself, one that knows
  * which of the copy's entries it never read back, in place of markerOf's on
  * the whole copy; `keepAll`, a copy from a login that may not remove an
- * entry: every stored entry it leaves out is kept). Returns { value, tombs,
- * lifts, notes, rejects, deleted, changed, marker }.
+ * entry: every stored entry it leaves out is kept; `noAdds`, a copy from a
+ * login that may not add an entry: an entry only the copy holds, with no
+ * tombstone, is not added, it is answered in `deleted` (the page drops it as
+ * deleted on another screen) and kept in the reject log as 'not-added'; one
+ * with no id of its own is not taken at all, and with keepAll a stored one
+ * with no id stays where it is).
+ * Returns { value, tombs, lifts, notes, rejects, deleted, changed, marker }.
  */
 function mergeEntries(store, stored, copy, ctx) {
   const S = listEntries(store, stored);
@@ -1135,7 +1143,10 @@ function mergeEntries(store, stored, copy, ctx) {
   const snapEntry = t => (isObj(t.snapshot) && store.shape === 'map-of-arrays' && has(t.snapshot, 'entry') ? t.snapshot.entry : t.snapshot);
 
   for (const c of C.all) {
-    if (c.id === null) { items.push({ id: null, entry: c.entry, group: c.group }); continue; }
+    // An entry with no id of its own (none, an empty one, or one met before
+    // in the copy) is taken as it comes; under noAdds it would be an add, so
+    // it is not taken (nothing to answer it by: no id, or the id of another).
+    if (c.id === null) { if (!ctx.noAdds) items.push({ id: null, entry: c.entry, group: c.group }); continue; }
     const s = storedBy.get(c.id);
     if (s) {
       // In both: the copy's fields, unless a write since its read says
@@ -1197,6 +1208,14 @@ function mergeEntries(store, stored, copy, ctx) {
       out.changed = true;
       continue;
     }
+    if (ctx.noAdds) {
+      // A login that may not add an entry (its page offers no add, and the
+      // one-entry add refuses it): not added; the rest of the save lands.
+      out.rejects.push({ id: c.id, answer: 'not-added', payload: c.entry });
+      out.deleted.push(c.id);
+      out.changed = true;
+      continue;
+    }
     items.push({ id: c.id, entry: Object.assign(pick(c.entry), { _t: PH, _a: PH, _ab: who }), group: c.group });
     out.changed = true;
   }
@@ -1210,11 +1229,18 @@ function mergeEntries(store, stored, copy, ctx) {
   // `_t`) stands as every copy saw it, so a copy that dates its read nowhere
   // ('none') still leaves its tombstone.
   // keepAll: the login may not remove an entry, so whatever the copy leaves
-  // out is kept, an empty copy's too.
+  // out is kept, an empty copy's too. With noAdds as well (the copy's entries
+  // with no id of their own not taken), a stored entry with no id of its own
+  // is kept where it stands: no copy can name it to keep or remove it.
   const emptied = store.pr6Merge && !C.all.length;
+  const keepNoId = Boolean(ctx.keepAll && ctx.noAdds);
   const kept = [];
   S.all.forEach((s, idx) => {
-    if (s.id === null || copyIds.has(s.id)) return;
+    if (s.id === null) {
+      if (keepNoId) kept.push({ idx, item: { id: null, entry: s.entry, group: s.group } });
+      return;
+    }
+    if (copyIds.has(s.id)) return;
     const e = s.entry;
     const keep = isInjected(store, s.id) || later(e._c, marker.at) || later(e._r, marker.at)
       || (later(e._a, marker.at) && e._ab !== who);
@@ -1226,14 +1252,18 @@ function mergeEntries(store, stored, copy, ctx) {
     }
   });
   // Each kept entry goes after the nearest stored entry before it that is in
-  // the result (first where there is none), so the list keeps its order.
+  // the result (first where there is none), so the list keeps its order; one
+  // with no id is found as the item kept for it.
+  const placed = new Map();
   for (const k of kept) {
     let at = -1;
     for (let i = k.idx - 1; i >= 0 && at < 0; i--) {
       const prevId = S.all[i].id;
       if (prevId !== null) at = items.findIndex(x => x.id === prevId);
+      else if (placed.has(i)) at = items.indexOf(placed.get(i));
     }
     items.splice(at + 1, 0, k.item);
+    placed.set(k.idx, k.item);
   }
   const base = copy === null || copy === undefined ? stored : copy;
   out.value = rebuild(store, base, items.map(x => ({ entry: x.entry, group: x.group })));
