@@ -36,6 +36,18 @@
  * its Undo, moves between divisions and out of General (unchanged), and the
  * other ways an order might leave a division for General.
  *
+ * Moving a division's order into ANOTHER division takes the same level 3 or
+ * admin in the division it leaves, for a login that reaches that division's
+ * orders only through its Purchasing role (the owner's call of 2027-01-01,
+ * review findings RB1/RB2): before it, such a login holding level 3 in
+ * another division moved the order there and deleted it, and a Purchasing
+ * level 2 move alone took the job's cost rows off. A login whose own role in
+ * the division changes orders moves them as before. Section J: the page's
+ * POST (and what a page open since before the rule is answered) and Mathis's
+ * move card proposed and confirmed, every login on Turf, Paving, Quarry and
+ * General orders into every other division; the two steps; the notes on the
+ * Undo a move does not have; other ways out; the page and server agreeing.
+ *
  * The Undo of a delete or a restore refused for central purchasing says the
  * reason (the division), not "your level" (section E2).
  *
@@ -47,7 +59,9 @@
  *
  * Every check states the NEW rule, worked out from the logins' roles in this
  * file (never from the code under test): the ones where the rule changed fail
- * on 70005166 and pass after; the rest, marked (control), pass on both.
+ * before it and pass after; the rest, marked (control), pass on both — before
+ * meaning 70005166 for sections A-H, 14e847d for section I and 76923dba for
+ * section J.
  *
  * Run: PG_TEST_URL=postgres://user:pw@localhost/some_test_db node scripts/test-po-delete-central-sql.js
  *      (schema applied: auth-schema.sql then neon-schema.sql)
@@ -701,17 +715,10 @@ async function moveToGeneral() {
       mv.statusCode === 403 && rowIds.length === 1 && (await rowsLeft(rowIds)) === 1 && await stored('turf', po.id), { move: mv.statusCode, rows: await rowsLeft(rowIds) });
   }
 
-  section('I4. Moves between divisions, and out of General, as before (and a delete level 3 or admin in the division keeps)');
-  {
-    const { po } = await seedWithRow('turf');
-    const r = await page('POST', `/api/purchase-orders?division=paving&from=turf`, { purchaseOrder: movedCopy(po, 'PO-0901'), editedFields: MOVE_FIELDS, putBackOnRefusal: true }, 'z30.buy3');
-    ok('(control) Purchasing L3 moves a Turf order to Paving (200): off Turf, on Paving', r.statusCode === 200 && !(await stored('turf', po.id)) && await stored('paving', po.id), [r.statusCode, r.body && (r.body.error || r.body.detail)]);
-  }
-  {
-    const { po } = await seedWithRow('paving');
-    const r = await page('POST', `/api/purchase-orders?division=quarry&from=paving`, { purchaseOrder: movedCopy(po, 'PO-0902'), editedFields: MOVE_FIELDS }, 'z30.buy2');
-    ok('(control) Purchasing L2 moves a Paving order to Quarry (200)', r.statusCode === 200 && !(await stored('paving', po.id)) && await stored('quarry', po.id), [r.statusCode, r.body && r.body.error]);
-  }
+  // Central purchasing's moves between divisions, and the move then delete
+  // through another division that was open here, are section J's (the
+  // owner's call of 2027-01-01, B2).
+  section('I4. A division\'s own logins between divisions, and out of General, as before (and a delete level 3 or admin in the division keeps)');
   {
     const { po } = await seedWithRow('turf');
     const r = await page('POST', `/api/purchase-orders?division=paving&from=turf`, { purchaseOrder: movedCopy(po, 'PO-0903'), editedFields: MOVE_FIELDS }, 'z30.t2p3');
@@ -728,16 +735,6 @@ async function moveToGeneral() {
     const { po } = await seedWithRow('turf');
     const r = await movePost('turf', po, 'z30.coTP', true);
     ok('(control) company admin with Turf admin moves a Turf order to General (200)', r.statusCode === 200 && await stored(GENERAL, po.id), [r.statusCode, r.body && r.body.error]);
-  }
-  {
-    // The between-divisions case, open by the owner's choice: a login with
-    // level 3 or admin in the TARGET division takes an order there and
-    // deletes it there. Pinned so it stays visible.
-    const { po } = await seedWithRow('quarry');
-    const mv = await page('POST', `/api/purchase-orders?division=turf&from=quarry`, { purchaseOrder: movedCopy(po, 'PO-0905'), editedFields: MOVE_FIELDS }, 'z30.coTP');
-    const del = await page('DELETE', `/api/purchase-orders?division=turf&id=${encodeURIComponent(po.id)}`, null, 'z30.coTP');
-    ok('(control, open by the owner\'s choice) company admin (Turf admin, Quarry only through Purchasing) moves a Quarry order into Turf and deletes it there',
-      mv.statusCode === 200 && del.statusCode === 200 && !(await stored('turf', po.id)) && !(await stored('quarry', po.id)), [mv.statusCode, del.statusCode]);
   }
 
   section('I5. Mathis\'s move card (po.move) to General: proposed and confirmed, every login on Turf, Paving and Quarry orders');
@@ -786,11 +783,12 @@ async function moveToGeneral() {
       r.statusCode === 403 && r.body && r.body.detail === MOVE_REASON(BY['z30.buy3'], 'turf') && await stored('turf', po.id), [r.statusCode, r.body]);
   }
   {
+    // Central purchasing's card between divisions is section J's (B2).
     const { po } = await seedWithRow('turf');
-    const p = await propose('z30.buy3', 'propose_purchase_order_change', { division: 'turf', po: po.po_number, move_to_division: 'paving' },
+    const p = await propose('z30.coTP', 'propose_purchase_order_change', { division: 'turf', po: po.po_number, move_to_division: 'paving' },
       `move ${po.po_number} from turf to paving`);
-    const c = p.card ? await confirm('z30.buy3', p.card) : null;
-    ok('(control) Purchasing L3: a card moving a Turf order to Paving is made and lands', p.card && c && c.statusCode === 200 && await stored('paving', po.id), p.error || (c && c.body && c.body.card && c.body.card.status));
+    const c = p.card ? await confirm('z30.coTP', p.card) : null;
+    ok('(control) company admin with Turf and Paving admin: a card moving a Turf order to Paving is made and lands', p.card && c && c.statusCode === 200 && await stored('paving', po.id), p.error || (c && c.body && c.body.card && c.body.card.status));
     const undo = c && c.body.card && c.body.card.result && c.body.card.result.undo;
     ok('(control)   between divisions, its card and result keep "Moving it back is a new move" (moving it back is still theirs)',
       p.card && (p.card.notes || []).includes(NO_UNDO_PLAIN) && undo && undo.note === NO_UNDO_PLAIN, { notes: p.card && p.card.notes, undo });
@@ -804,15 +802,10 @@ async function moveToGeneral() {
     ok('(control) Purchasing L3: a card moving a General order into Turf is made', p.card && p.card.kind === 'po.move', p.error);
     const c = p.card ? await confirm('z30.buy3', p.card) : null;
     ok('(control)   and lands: the order is on the Turf list', c && c.statusCode === 200 && await stored('turf', g.id), c && c.body && c.body.card && c.body.card.status);
-    const undo = c && c.body.card && c.body.card.result && c.body.card.result.undo;
-    // Central purchasing cannot move it back to General (the rule), so the
-    // card does not say "Moving it back is a new move": it says who can.
-    ok('  the card says, before the confirm, that there is no Undo and moving it back to General takes level 3 or admin in Turf Management',
-      p.card && (p.card.notes || []).includes(NO_UNDO_BACK('turf')) && !(p.card.notes || []).includes(NO_UNDO_PLAIN), p.card && p.card.notes);
-    ok('  its done result offers no Undo, in the same words', undo && undo.offered === false && undo.note === NO_UNDO_BACK('turf'), undo);
+    // What its card and Undo say (it may not move the order out of Turf at
+    // all, since B2) is section J6's.
     const u = p.card ? await act({ op: 'undo', id: p.card.id, thread: p.thread }, 'z30.buy3') : null;
     ok('(control)   an Undo asked anyway is refused (409), nothing moved', u && u.statusCode === 409 && await stored('turf', g.id) && !(await stored(GENERAL, g.id)), u && [u.statusCode, u.body && u.body.error]);
-    ok('  and in the same words', u && u.body && u.body.error === NO_UNDO_BACK('turf'), u && u.body && u.body.error);
     // Moving it back is a new move, of what is now a Turf order.
     const now = (await list('turf')).find(o => o.id === g.id);
     const back = await propose('z30.buy3', 'propose_purchase_order_change', { division: 'turf', po: now.po_number, move_to_division: GENERAL },
@@ -900,6 +893,391 @@ async function moveToGeneral() {
   }
 }
 
+// ── J. Moves out of a division into ANOTHER division (B2) ───────────────────
+// The owner's call of 2027-01-01 ("Use recommendations", review findings
+// RB1/RB2 of the move-to-General rule): a login that reaches a division's
+// orders only through its Purchasing role (central purchasing, at any
+// Purchasing level) and holds level 3 or admin in another division could
+// move the order there and delete it; a Purchasing level 2 move alone took
+// the job's cost rows off. Now a move out of a division into another one
+// takes level 3 or admin in the division it leaves for such a login — on the
+// page's POST, Mathis's po.move (propose and confirm) and the page's Division
+// select. A login whose own role in that division changes orders (level 2 and
+// up) moves them as before; out of General into a division, as before. A
+// refused move writes nothing: the order, its number, job and cost rows stay
+// where they were. Checks marked (control) pass on 76923dba too.
+const J_SRC = ['turf', 'paving', 'quarry', GENERAL];
+const J_WORD = { turf: 'turf', paving: 'paving', kiewit: 'pinetree', mansio: 'mansio', quarry: 'quarry', purchase_orders: 'general' };
+/** The login's own role in `d` changes orders (level 2 and up). */
+const ownUp = (L, d) => canUp(levelIn(L, d));
+/** May move an order out of `s` into another division: out of General, as before; out of a division, with its own role there at level 2 and up. */
+const mayMoveOutOf = (L, s) => s === GENERAL || ownUp(L, s);
+/** Moves an order from `s` into the division `t`: changes s's orders and t's, and may move it out of s. */
+const mayMoveBetween = (L, s, t) => mayChange(L, s) && mayChange(L, t) && mayMoveOutOf(L, s);
+/** Refused by the new rule alone: every other check of the move passes. */
+const refusedByB2 = (L, s, t) => s !== GENERAL && t !== GENERAL && mayChange(L, s) && mayChange(L, t) && !ownUp(L, s);
+/** The page's toast words for a refused move between divisions (always a Purchasing level: an own level 2 moves it). */
+const B2_REASON = (s, t) => `Moving a ${LABEL[s]} order to ${LABEL[t]} takes level 3 or admin in ${LABEL[s]}. `
+  + `Your Purchasing level can change the order but not move it out of ${LABEL[s]}.`;
+/** Mathis's words: central purchasing (level 3 or admin through Purchasing) is named as such. */
+const B2_CARD_REASON = (L, s, t) => (high(levelIn(L, GENERAL))
+  ? `Central purchasing does not move ${LABEL[s]} orders to ${LABEL[t]}: moving one out of ${LABEL[s]} takes level 3 or admin in ${LABEL[s]} itself.`
+  : `Moving a ${LABEL[s]} order to ${LABEL[t]} takes level 3 or admin in ${LABEL[s]} itself.`);
+/** A move card's note on the Undo it has none of, when the reader may not move the order out of where it lands. */
+const NO_UNDO_OUT = d => `No Undo for a move, and moving it out of ${LABEL[d]} takes level 3 or admin in ${LABEL[d]}.`;
+/** The page's POST of a move from `s` into `t`, the way setDivision sends it. */
+const moveTo = (s, t, po, as, marked, extra) => page('POST', `/api/purchase-orders?division=${t}&from=${s}`,
+  Object.assign({ purchaseOrder: Object.assign(movedCopy(po, 'PO-0910'), extra || {}), editedFields: MOVE_FIELDS.concat(extra ? Object.keys(extra) : []),
+    editedLineIds: [], editedLineFields: {}, deletedLineIds: [] }, marked ? { putBackOnRefusal: true } : {}), as);
+
+/** This section's own logins (not in LOGINS, so the other sections stay as they were). */
+const J_LOGINS = [
+  ['z30.j.p3b3',   'Paving L3 + Purchasing L3',             { paving: 'level3', purchase_orders: 'level3' }, 'level3'],
+  ['z30.j.k3b2',   'Kiewit L3 + Purchasing L2',             { kiewit: 'level3', purchase_orders: 'level2' }, 'level3'],
+  ['z30.j.t1p3',   'Turf L1 + Purchasing L3',               { turf: 'level1', purchase_orders: 'level3' },   'level1'],
+  ['z30.j.q3b3',   'Quarry L3 + Purchasing L3',             { quarry: 'level3', purchase_orders: 'level3' }, 'level3'],
+  // The case the owner left as it is (a division's own level 2 moves its
+  // orders as before), pinned in J4 so it stays visible.
+  ['z30.j.t2v3',   'Turf L2 + Paving L3 (no Purchasing)',   { turf: 'level2', paving: 'level3' },            'level2'],
+];
+async function jLogins() {
+  for (const [u, label, roles, role] of J_LOGINS) {
+    await addLogin(u, roles, role);
+    BY_EXTRA[u].label = label;
+  }
+  return Object.values(BY).concat(J_LOGINS.map(([u]) => BY_EXTRA[u]));
+}
+const targetsOf = s => SOURCES.filter(t => t !== s);
+
+async function movesOut() {
+  const ALL_L = await jLogins();
+
+  section('J1. The Purchase Orders page moves an order out of a division into another (POST from=), every login on Turf, Paving, Quarry and General orders, into every other division');
+  for (const L of ALL_L) {
+    for (const s of J_SRC) {
+      for (const t of targetsOf(s)) {
+        const { po, rowIds } = await seedWithRow(s);
+        const r = await moveTo(s, t, po, L.u, true);
+        const inSrc = await stored(s, po.id), inTgt = await stored(t, po.id);
+        const tag = `${L.label}, a ${LABEL[s]} order to ${LABEL[t]}`;
+        if (mayMoveBetween(L, s, t)) {
+          ok(`(control) ${tag}: moved (200): off the ${LABEL[s]} list, on ${LABEL[t]}'s`, r.statusCode === 200 && r.body && r.body.ok && !r.body.refused && !r.body.moved && !inSrc && inTgt,
+            { status: r.statusCode, body: r.body && (r.body.error || r.body.detail), inSrc, inTgt });
+        } else if (refusedByB2(L, s, t)) {
+          ok(`${tag}: refused (403), nothing written: still on the ${LABEL[s]} list, not on ${LABEL[t]}'s`, r.statusCode === 403 && inSrc && !inTgt,
+            { status: r.statusCode, body: r.body, inSrc, inTgt });
+          ok(`  told why, in words the page's toast shows: level 3 or admin in ${LABEL[s]}`, r.body && r.body.detail === B2_REASON(s, t), r.body && r.body.detail);
+          ok(`  and where it stays and where the move was for, with the order as stored there (number ${po.po_number}), for the page to put it back`,
+            r.body && r.body.moveRefused && r.body.moveRefused.division === s && r.body.moveRefused.to === t && r.body.moveRefused.purchaseOrder
+              && r.body.moveRefused.purchaseOrder.id === po.id && r.body.moveRefused.purchaseOrder.po_number === po.po_number,
+            r.body && r.body.moveRefused);
+          if (rowIds.length) ok(`  its job cost row stays on ${JOB[s].project_id} (a refused move strips nothing)`, (await rowsLeft(rowIds)) === rowIds.length, { rows: await rowsLeft(rowIds), rowIds });
+          const still = (await list(s)).find(o => o.id === po.id);
+          ok('  and the order is unchanged: its number, job and codes as they were', still && still.po_number === po.po_number
+            && (still.project_id || '') === (po.project_id || '') && (still.cost_code || '') === (po.cost_code || '') && (still.sub_code || '') === (po.sub_code || ''), still);
+          ok('(control)   nothing kept in the reject log (the page puts the order back and saves what it still owes)', (await rejectsOf(po.id)).length === 0);
+        } else {
+          ok(`(control) ${tag}: refused (403) as before, the order kept in ${LABEL[s]}`, r.statusCode === 403 && inSrc && !inTgt,
+            { status: r.statusCode, body: r.body && (r.body.error || r.body.detail), inSrc, inTgt });
+        }
+      }
+    }
+  }
+
+  section('J2. A Purchase Orders page open since before the rule (its POST not marked): answered so it puts the order back');
+  for (const L of ALL_L) {
+    for (const s of J_SRC) {
+      for (const t of targetsOf(s)) {
+        if (!refusedByB2(L, s, t)) continue;
+        const { po, rowIds } = await seedWithRow(s);
+        // A title typed just before the division was chosen rides on the move's save.
+        const typed = `Pea gravel typed by ${L.u} (${s} to ${t})`;
+        const r = await moveTo(s, t, po, L.u, false, { title: typed });
+        const inSrc = await stored(s, po.id), inTgt = await stored(t, po.id);
+        const tag = `${L.label}, old page, a ${LABEL[s]} order to ${LABEL[t]}`;
+        ok(`${tag}: nothing written, answered as an order living in ${LABEL[s]} (200 moved to ${s}, marked refused, with the reason and its number)`,
+          r.statusCode === 200 && r.body && r.body.ok === true && r.body.moved === true && r.body.division === s
+            && r.body.refused === true && r.body.detail === B2_REASON(s, t) && r.body.poNumber === po.po_number && inSrc && !inTgt,
+          { status: r.statusCode, body: r.body, inSrc, inTgt });
+        if (rowIds.length) ok('  its job cost row stays', (await rowsLeft(rowIds)) === rowIds.length);
+        const rj = await rejectsOf(po.id);
+        ok(`  what it sent is kept in the reject log: one "moved" row, under ${LABEL[t]} (the list it was sent to), for the ${LABEL[s]} change log, by ${L.u}, with the typed title`,
+          rj.length === 1 && rj[0].kind === 'po' && rj[0].scope === t && rj[0].division === s && rj[0].answer === 'moved'
+            && rj[0].username === L.u && rj[0].via === 'po-save' && rj[0].payload && rj[0].payload.title === typed && rj[0].payload.id === po.id, rj);
+        const still = (await list(s)).find(o => o.id === po.id);
+        ok('  and the stored order keeps its own title and number', still && still.title === po.title && still.po_number === po.po_number, still && [still.title, still.po_number]);
+      }
+    }
+  }
+
+  section('J3. The two steps the review found: move into a division the login deletes in, then delete there — the delete finds nothing to take');
+  const twoSteps = [
+    ['z30.j.p3b3', 'turf', 'paving'], ['z30.j.p3b3', 'quarry', 'paving'], ['z30.j.k3b2', 'turf', 'kiewit'], ['z30.j.q3b3', 'paving', 'quarry'],
+    ['z30.coTP', 'quarry', 'turf'], ['z30.coTP', 'quarry', 'paving'], ['z30.coLd', 'paving', 'turf'], ['z30.j.q3b3', 'turf', 'quarry'],
+  ];
+  const who = u => BY[u] || BY_EXTRA[u];
+  for (const [u, s, t] of twoSteps) {
+    const L = who(u);
+    if (!refusedByB2(L, s, t)) { ok(`(setup) ${L.label}: ${s} to ${t} is a move the rule refuses`, false); continue; }
+    const { po, rowIds } = await seedWithRow(s);
+    const mv = await moveTo(s, t, po, u, true);
+    const del = await page('DELETE', `/api/purchase-orders?division=${t}&id=${encodeURIComponent(po.id)}`, null, u);
+    ok(`${L.label}: a ${LABEL[s]} order — the move to ${LABEL[t]} is refused (403), the ${LABEL[t]} delete then takes nothing, and the order is still on the ${LABEL[s]} list${rowIds.length ? ' with its cost row' : ''}`,
+      mv.statusCode === 403 && del.statusCode === 200 && del.body && del.body.found === false && await stored(s, po.id)
+        && !(await stored(t, po.id)) && (await rowsLeft(rowIds)) === rowIds.length,
+      { move: [mv.statusCode, mv.body && mv.body.detail], del: [del.statusCode, del.body], rows: await rowsLeft(rowIds) });
+  }
+  {
+    // ...and through General: Turf into Paving (refused), then Paving into
+    // General (the login holds Paving level 3, so B1 lets that one through):
+    // the order never left Turf, so there is nothing in Paving to move on.
+    const { po, rowIds } = await seedWithRow('turf');
+    const a = await moveTo('turf', 'paving', po, 'z30.j.p3b3', true);
+    const b = await page('POST', `/api/purchase-orders?division=${GENERAL}&from=paving`, { purchaseOrder: movedCopy(po, 'PO-0911'), editedFields: MOVE_FIELDS, putBackOnRefusal: true }, 'z30.j.p3b3');
+    const del = await page('DELETE', `/api/purchase-orders?division=${GENERAL}&id=${encodeURIComponent(po.id)}`, null, 'z30.j.p3b3');
+    ok('Paving L3 + Purchasing L3: Turf into Paving is refused (403); Paving into General then stores nothing, the General delete takes nothing, and Turf keeps the order and its cost row',
+      a.statusCode === 403 && !(await stored(GENERAL, po.id)) && !(await stored('paving', po.id)) && del.body && del.body.found === false
+        && await stored('turf', po.id) && (await rowsLeft(rowIds)) === rowIds.length,
+      { a: a.statusCode, b: [b.statusCode, b.body && (b.body.moved ? 'moved ' + b.body.division : b.body.error)], del: del.body, rows: await rowsLeft(rowIds) });
+  }
+  for (const [s, t] of [['turf', 'quarry'], ['paving', 'quarry'], ['turf', 'kiewit']]) {
+    // A Purchasing level 2 move alone took the job's cost rows off before.
+    const { po, rowIds } = await seedWithRow(s);
+    const mv = await moveTo(s, t, po, 'z30.buy2', true);
+    ok(`Purchasing L2: a ${LABEL[s]} order with a delivery to ${LABEL[t]} — the move is refused (403), and ${rowIds.length ? 'the job keeps the delivery\'s cost row' : 'the order stays'}`,
+      mv.statusCode === 403 && (await rowsLeft(rowIds)) === rowIds.length && rowIds.length === (JOB[s] ? 1 : 0) && await stored(s, po.id) && !(await stored(t, po.id)),
+      { move: mv.statusCode, rows: await rowsLeft(rowIds) });
+  }
+  // A level 1 or sales role in the division changes no orders itself, so it
+  // counts as reaching the division through Purchasing (the PR's reading of
+  // "only through Purchasing"). Otherwise Turf level 1 or sales + Paving
+  // level 3 + Purchasing level 3 would keep the two steps open.
+  await addLogin('z30.j.t1v3b3', { turf: 'level1', paving: 'level3', purchase_orders: 'level3' }, 'level1');
+  await addLogin('z30.j.tsv3b3', { turf: 'sales', paving: 'level3', purchase_orders: 'level3' }, 'level1');
+  for (const [u, label] of [['z30.j.t1v3b3', 'Turf L1 + Paving L3 + Purchasing L3'], ['z30.j.tsv3b3', 'Turf sales + Paving L3 + Purchasing L3']]) {
+    const { po, rowIds } = await seedWithRow('turf');
+    const mv = await moveTo('turf', 'paving', po, u, true);
+    const del = await page('DELETE', `/api/purchase-orders?division=paving&id=${encodeURIComponent(po.id)}`, null, u);
+    ok(`${label}: a Turf Management order — the move to Paving is refused (403) with the reason, the Paving delete then takes nothing, and Turf keeps the order and its cost row`,
+      mv.statusCode === 403 && mv.body && mv.body.detail === B2_REASON('turf', 'paving') && del.statusCode === 200 && del.body && del.body.found === false
+        && await stored('turf', po.id) && !(await stored('paving', po.id)) && (await rowsLeft(rowIds)) === rowIds.length && rowIds.length === 1,
+      { move: [mv.statusCode, mv.body && mv.body.detail], del: [del.statusCode, del.body], rows: await rowsLeft(rowIds) });
+    const p = await propose(u, 'propose_purchase_order_change', { division: 'turf', po: po.po_number, move_to_division: 'paving' },
+      `move ${po.po_number} from turf to paving`);
+    ok(`  ${label}, Mathis: no card moving it to Paving; the order stays in Turf`, !p.card && await stored('turf', po.id) && !(await stored('paving', po.id)),
+      p.card ? p.card.kind : p.error);
+  }
+  {
+    // Mathis's two steps: the move card is refused, and a delete card in
+    // Paving then finds no such order there.
+    const { po, rowIds } = await seedWithRow('turf');
+    const p = await propose('z30.j.p3b3', 'propose_purchase_order_change', { division: 'turf', po: po.po_number, move_to_division: 'paving' },
+      `move ${po.po_number} from turf to paving`);
+    const d = await propose('z30.j.p3b3', 'propose_purchase_order_delete', { division: 'paving', po: po.po_number }, `delete ${po.po_number} in paving`);
+    const dc = d.card ? await confirm('z30.j.p3b3', d.card, { confirmText: po.po_number }) : null;
+    ok('Paving L3 + Purchasing L3, Mathis: the card moving a Turf order to Paving is refused; a delete card in Paving then takes nothing; Turf keeps the order and its cost row',
+      !p.card && await stored('turf', po.id) && !(await stored('paving', po.id)) && (await rowsLeft(rowIds)) === rowIds.length,
+      { move: p.card ? p.card.kind : p.error, del: d.card ? [d.card.kind, dc && dc.statusCode] : d.error, rows: await rowsLeft(rowIds) });
+  }
+
+  section('J4. A division\'s own logins, moves out of General, and platform and company admins: as before');
+  for (const [u, s, t] of [['z30.t2p3', 'turf', 'quarry'], ['z30.coA', 'turf', 'mansio'], ['z30.coL', 'paving', 'kiewit'], ['z30.plat', 'quarry', 'paving'],
+                           ['z30.coTP', 'turf', 'paving'], ['z30.buy3', GENERAL, 'paving'], ['z30.buy2', GENERAL, 'quarry'], ['z30.j.t1p3', GENERAL, 'turf']]) {
+    const L = who(u);
+    const { po } = await seedWithRow(s);
+    const r = await moveTo(s, t, po, u, true);
+    ok(`(control) ${L.label}: a ${LABEL[s]} order moved to ${LABEL[t]} (200)`, r.statusCode === 200 && !(await stored(s, po.id)) && await stored(t, po.id),
+      [r.statusCode, r.body && (r.body.error || r.body.detail)]);
+  }
+  {
+    // Left as it is by the owner's call: a division's own level 2 (Turf L2)
+    // holding level 3 in another division (Paving) moves a Turf order there
+    // and deletes it there. Pinned so it stays visible.
+    const { po, rowIds } = await seedWithRow('turf');
+    const mv = await moveTo('turf', 'paving', po, 'z30.j.t2v3', true);
+    const del = await page('DELETE', `/api/purchase-orders?division=paving&id=${encodeURIComponent(po.id)}`, null, 'z30.j.t2v3');
+    ok('(control, left as it is) Turf L2 + Paving L3 (no Purchasing): moves a Turf order into Paving and deletes it there; the Turf cost row goes with it',
+      mv.statusCode === 200 && del.statusCode === 200 && !(await stored('turf', po.id)) && !(await stored('paving', po.id)) && (await rowsLeft(rowIds)) === 0,
+      [mv.statusCode, del.statusCode, await rowsLeft(rowIds)]);
+  }
+
+  section('J5. Mathis\'s move card (po.move) between divisions: proposed and confirmed, every login on Turf, Paving, Quarry and General orders, into every other division');
+  for (const L of ALL_L) {
+    for (const s of J_SRC) {
+      for (const t of targetsOf(s)) {
+        const { po, rowIds } = await seedWithRow(s);
+        const p = await propose(L.u, 'propose_purchase_order_change', { division: s, po: po.po_number, move_to_division: t },
+          `move ${po.po_number} from ${J_WORD[s]} to ${J_WORD[t]}`);
+        const tag = `${L.label}, card moving a ${LABEL[s]} order to ${LABEL[t]}`;
+        if (mayMoveBetween(L, s, t)) {
+          const c = p.card ? await confirm(L.u, p.card) : null;
+          ok(`(control) ${tag}: made, and its confirm moves it`, p.card && p.card.kind === 'po.move' && c && c.statusCode === 200 && c.body.card
+            && c.body.card.status === 'done' && await stored(t, po.id) && !(await stored(s, po.id)),
+            { error: p.error, status: c && c.statusCode, card: c && c.body && c.body.card && (c.body.card.result && c.body.card.result.message || c.body.card.status) });
+        } else if (refusedByB2(L, s, t)) {
+          ok(`${tag}: refused, nothing proposed, the order kept in ${LABEL[s]}${rowIds.length ? ' with its cost row' : ''}`, !p.card && await stored(s, po.id) && !(await stored(t, po.id))
+            && (await rowsLeft(rowIds)) === rowIds.length, p.card ? p.card.kind : p.error);
+          ok('  saying who does move it out', typeof p.error === 'string' && p.error.includes(B2_CARD_REASON(L, s, t)), p.error);
+        } else {
+          ok(`(control) ${tag}: refused, nothing proposed`, !p.card && await stored(s, po.id) && !(await stored(t, po.id)), p.card ? p.card.kind : p.error);
+        }
+      }
+    }
+  }
+  {
+    // Proposed while the login held Turf level 2 (its own role moves Turf
+    // orders), confirmed after its Turf role was taken away (roles are read
+    // per request): it now reaches Turf only through Purchasing, so the
+    // confirm is refused.
+    await addLogin('z30.j.t2p3m', { turf: 'level2', purchase_orders: 'level3' }, 'level2');
+    const { po, rowIds } = await seedWithRow('turf');
+    const p = await propose('z30.j.t2p3m', 'propose_purchase_order_change', { division: 'turf', po: po.po_number, move_to_division: 'paving' },
+      `move ${po.po_number} from turf to paving`);
+    ok('(control) Turf L2 + Purchasing L3: the card moving a Turf order to Paving is made', p.card && p.card.kind === 'po.move', p.error);
+    await q('UPDATE users SET division_roles = $1 WHERE id = $2', [JSON.stringify({ purchase_orders: 'level3' }), IDS['z30.j.t2p3m']]);
+    const c = p.card ? await confirm('z30.j.t2p3m', p.card) : null;
+    ok('  confirmed after its Turf role was taken away: refused (403), the card says central purchasing does not move Turf orders to Paving',
+      c && c.statusCode === 403 && c.body.card && c.body.card.status === 'refused'
+        && String(c.body.card.result && c.body.card.result.message || c.body.error || '').includes(B2_CARD_REASON(BY['z30.buy3'], 'turf', 'paving')),
+      c && [c.statusCode, c.body && c.body.card && c.body.card.status, c.body && (c.body.error || (c.body.card && c.body.card.result && c.body.card.result.message))]);
+    ok('  and the order is still on the Turf list with its cost row, not on Paving\'s', await stored('turf', po.id) && !(await stored('paving', po.id)) && (await rowsLeft(rowIds)) === rowIds.length);
+  }
+  {
+    // The handler's own answer to a Mathis call (req.mathis set in-process):
+    // the 403, never the old page's "moved" answer — whatever policy said.
+    const { po, rowIds } = await seedWithRow('turf');
+    const r = await page('POST', `/api/purchase-orders?division=paving&from=turf`, { purchaseOrder: movedCopy(po), editedFields: MOVE_FIELDS }, 'z30.j.p3b3', {});
+    ok('a move to Paving confirmed from a card (req.mathis) by Paving L3 + Purchasing L3: the handler refuses it too (403, with the reason)',
+      r.statusCode === 403 && r.body && r.body.detail === B2_REASON('turf', 'paving') && r.body.moveRefused && r.body.moveRefused.to === 'paving'
+        && await stored('turf', po.id) && (await rowsLeft(rowIds)) === rowIds.length, [r.statusCode, r.body]);
+  }
+
+  section('J6. Undo: a move has none, and the card says who may move the order out of where it lands');
+  {
+    const g = await seed(GENERAL);
+    const p = await propose('z30.buy3', 'propose_purchase_order_change', { division: GENERAL, po: g.po_number, move_to_division: 'turf' },
+      `move ${g.po_number} from general to turf`);
+    const c = p.card ? await confirm('z30.buy3', p.card) : null;
+    ok('(control) Purchasing L3: a card moving a General order into Turf is made and lands', p.card && c && c.statusCode === 200 && await stored('turf', g.id), p.error || (c && c.body));
+    const undo = c && c.body.card && c.body.card.result && c.body.card.result.undo;
+    // It may not move the order out of Turf at all now (nor delete it), so
+    // the card says that, not only that General is closed to it.
+    ok('  the card says, before the confirm, that there is no Undo and moving it out of Turf Management takes level 3 or admin in Turf Management',
+      p.card && (p.card.notes || []).includes(NO_UNDO_OUT('turf')) && !(p.card.notes || []).includes(NO_UNDO_PLAIN) && !(p.card.notes || []).includes(NO_UNDO_BACK('turf')), p.card && p.card.notes);
+    ok('  its done result offers no Undo, in the same words', undo && undo.offered === false && undo.note === NO_UNDO_OUT('turf'), undo);
+    const u = p.card ? await act({ op: 'undo', id: p.card.id, thread: p.thread }, 'z30.buy3') : null;
+    ok('(control)   an Undo asked anyway is refused (409), nothing moved', u && u.statusCode === 409 && await stored('turf', g.id) && !(await stored(GENERAL, g.id)), u && [u.statusCode, u.body && u.body.error]);
+    ok('  and in the same words', u && u.body && u.body.error === NO_UNDO_OUT('turf'), u && u.body && u.body.error);
+    const now = (await list('turf')).find(o => o.id === g.id);
+    const on = await propose('z30.buy3', 'propose_purchase_order_change', { division: 'turf', po: now.po_number, move_to_division: 'paving' },
+      `move ${now.po_number} from turf to paving`);
+    ok('  moving it on to Paving is a new move of a Turf order: refused for central purchasing, nothing proposed, still in Turf',
+      !on.card && typeof on.error === 'string' && on.error.includes(B2_CARD_REASON(BY['z30.buy3'], 'turf', 'paving')) && await stored('turf', g.id), on.card ? on.card.kind : on.error);
+  }
+  {
+    // Turf L2 + Purchasing L3 moves a Turf order (its own level) into Quarry,
+    // which it reaches only through Purchasing: it cannot move it back.
+    const { po } = await seedWithRow('turf');
+    const p = await propose('z30.t2p3', 'propose_purchase_order_change', { division: 'turf', po: po.po_number, move_to_division: 'quarry' },
+      `move ${po.po_number} from turf to quarry`);
+    const c = p.card ? await confirm('z30.t2p3', p.card) : null;
+    ok('(control) Turf L2 + Purchasing L3: a card moving a Turf order into Quarry is made and lands', p.card && c && c.statusCode === 200 && await stored('quarry', po.id), p.error || (c && c.body));
+    const undo = c && c.body.card && c.body.card.result && c.body.card.result.undo;
+    const u = p.card ? await act({ op: 'undo', id: p.card.id, thread: p.thread }, 'z30.t2p3') : null;
+    ok('  its card, its done result and an Undo asked anyway (409) say there is no Undo and moving it out of Quarry takes level 3 or admin in Quarry',
+      p.card && (p.card.notes || []).includes(NO_UNDO_OUT('quarry')) && undo && undo.offered === false && undo.note === NO_UNDO_OUT('quarry')
+        && u && u.statusCode === 409 && u.body && u.body.error === NO_UNDO_OUT('quarry'), { notes: p.card && p.card.notes, undo, u: u && [u.statusCode, u.body && u.body.error] });
+    const now = (await list('quarry')).find(o => o.id === po.id);
+    const back = await propose('z30.t2p3', 'propose_purchase_order_change', { division: 'quarry', po: now.po_number, move_to_division: 'turf' },
+      `move ${now.po_number} from quarry to turf`);
+    ok('  and moving it back to Turf is a new move of a Quarry order: refused, nothing proposed, still in Quarry',
+      !back.card && typeof back.error === 'string' && back.error.includes(B2_CARD_REASON(BY['z30.t2p3'], 'quarry', 'turf')) && await stored('quarry', po.id), back.card ? back.card.kind : back.error);
+  }
+  {
+    // B1's note stays for a login that may move it on, but not back to General.
+    const g = await seed(GENERAL);
+    const p = await propose('z30.t2p3', 'propose_purchase_order_change', { division: GENERAL, po: g.po_number, move_to_division: 'turf' },
+      `move ${g.po_number} from general to turf`);
+    const c = p.card ? await confirm('z30.t2p3', p.card) : null;
+    const undo = c && c.body.card && c.body.card.result && c.body.card.result.undo;
+    ok('(control) Turf L2 + Purchasing L3: a General order moved into Turf — its card and done result say moving it back to General takes level 3 or admin in Turf Management',
+      p.card && (p.card.notes || []).includes(NO_UNDO_BACK('turf')) && c && c.statusCode === 200 && undo && undo.note === NO_UNDO_BACK('turf') && await stored('turf', g.id),
+      { error: p.error, notes: p.card && p.card.notes, undo });
+  }
+  {
+    // A login that may move it back keeps the plain note.
+    const { po } = await seedWithRow('paving');
+    const p = await propose('z30.coTP', 'propose_purchase_order_change', { division: 'paving', po: po.po_number, move_to_division: 'turf' },
+      `move ${po.po_number} from paving to turf`);
+    const c = p.card ? await confirm('z30.coTP', p.card) : null;
+    const undo = c && c.body.card && c.body.card.result && c.body.card.result.undo;
+    ok('(control) company admin with Turf and Paving admin: a Paving order moved into Turf keeps "Moving it back is a new move"',
+      p.card && (p.card.notes || []).includes(NO_UNDO_PLAIN) && c && c.statusCode === 200 && undo && undo.note === NO_UNDO_PLAIN, { error: p.error, notes: p.card && p.card.notes, undo });
+  }
+
+  section('J7. Other ways a division\'s order might leave for another division — each takes nothing from it');
+  {
+    // a) Paving's whole-list save naming a Turf order's id (with its delivery
+    //    and cost-row link), by Paving L3 + Purchasing L3: not stored in
+    //    Paving (it lives in Turf); a Paving delete then finds nothing.
+    const { po, rowIds } = await seedWithRow('turf');
+    const g = await page('GET', '/api/purchase-orders?division=paving', null, 'z30.j.p3b3');
+    const sent = (g.body.purchaseOrders || []).concat([movedCopy(po, po.po_number)]);
+    const put = await page('PUT', '/api/purchase-orders?division=paving', { purchaseOrders: sent, editedFields: {}, editedLineFields: {},
+      deletedLineIds: {}, deletedOrderIds: [], baseUpdatedAt: g.body.updatedAt }, 'z30.j.p3b3');
+    const del = await page('DELETE', `/api/purchase-orders?division=paving&id=${encodeURIComponent(po.id)}`, null, 'z30.j.p3b3');
+    ok('(control) Paving L3 + Purchasing L3: Paving\'s whole-list save naming a Turf order\'s id does not put it on Paving; a Paving delete then takes nothing; Turf keeps it with its cost row',
+      del.statusCode === 200 && del.body.found === false && await stored('turf', po.id) && !(await stored('paving', po.id))
+        && (await rowsLeft(rowIds)) === rowIds.length, { put: [put.statusCode, put.body && put.body.error], del: [del.statusCode, del.body], rows: await rowsLeft(rowIds) });
+  }
+  {
+    // b) A POST into Paving with no `from`, naming a Turf order's id.
+    const { po, rowIds } = await seedWithRow('turf');
+    const r = await page('POST', '/api/purchase-orders?division=paving', { purchaseOrder: movedCopy(po, po.po_number), editedFields: MOVE_FIELDS }, 'z30.j.p3b3');
+    ok('(control) Paving L3 + Purchasing L3: a save into Paving with no `from`, naming a Turf order\'s id, is answered "moved" to Turf; nothing written on Paving; Turf keeps the order and its cost row',
+      r.statusCode === 200 && r.body.moved === true && r.body.division === 'turf' && !(await stored('paving', po.id)) && await stored('turf', po.id)
+        && (await rowsLeft(rowIds)) === rowIds.length, r.body);
+  }
+  {
+    // c) A move into Paving naming a list the login holds itself (Kiewit,
+    //    level 3) as the one it leaves, for an order that lives in Turf.
+    await addLogin('z30.j.k3v3b3', { kiewit: 'level3', paving: 'level3', purchase_orders: 'level3' }, 'level3');
+    const { po, rowIds } = await seedWithRow('turf');
+    const r = await moveTo('kiewit', 'paving', po, 'z30.j.k3v3b3', true);
+    ok('(control) a move into Paving saying it leaves Kiewit (Kiewit L3 + Paving L3 + Purchasing L3), of an order that lives in Turf: not stored in Paving; Turf keeps it and its cost row',
+      !(await stored('paving', po.id)) && await stored('turf', po.id) && (await rowsLeft(rowIds)) === rowIds.length,
+      [r.statusCode, r.body && (r.body.moved ? 'moved ' + r.body.division : r.body.error)]);
+  }
+
+  section('J8. The page and the server agree on who may move an order out of each list');
+  {
+    const vm = require('vm');
+    const fsx = require('fs');
+    const { requireFn } = require('./lib/fn-source');
+    const src = fsx.readFileSync(path.join(ROOT, 'purchase-orders.html'), 'utf8');
+    const caps = (user, d) => {
+      const ctx = { fctUser: user, GENERAL, DIVISION: GENERAL, PO_SOURCE: SOURCES };
+      vm.createContext(ctx);
+      vm.runInContext(requireFn(src, '_levelIn', 'purchase-orders.html') + '\n' + requireFn(src, 'capsFor', 'purchase-orders.html')
+        + '\nthis.__out = capsFor(' + JSON.stringify(d) + ');', ctx);
+      return ctx.__out;
+    };
+    let bad = 0;
+    const seen = [];
+    for (const L of ALL_L) {
+      const payload = await auth.requireAuth({ headers: { authorization: 'Bearer ' + TOKENS[L.u] } }, fakeRes());
+      for (const d of DIVS) {
+        const want = ownUp(L, d);
+        const sv = auth.poCapabilities(payload, d).canMoveOut;
+        const pg = caps(payload, d).canMoveOut;
+        if (sv !== want || pg !== want) { bad++; seen.push(`${L.u} on ${d}: want ${want}, server ${sv}, page ${pg}`); }
+      }
+    }
+    ok(`moving an order out of a list: the server (canMoveOut) and the page (capsFor) both follow the login's own role there at level 2 and up, for all ${ALL_L.length * DIVS.length} login/list pairs`,
+      bad === 0, seen.slice(0, 8).join('; '));
+  }
+}
+
 // ── F. The job pages' delete (whole-list PUT): already the division's own level ─
 async function jobPagePuts() {
   section('F. The job pages\' ✕ (the whole-list save) and the General list\'s, unchanged');
@@ -981,6 +1359,7 @@ async function helpText() {
     await editsUntouched();
     await helpText();
     await moveToGeneral();
+    await movesOut();
   } catch (e) {
     crashed = e;
     failed++;

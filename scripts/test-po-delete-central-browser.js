@@ -54,8 +54,38 @@
  *    reason in a red toast, "Not moved", a title typed just before kept and
  *    saved to Turf, no retry loop.
  *
- * Checks marked (control) pass on 70005166 too (sections 1–3), and on
- * 14e847d (sections 4–6).
+ * Moving a division's order into ANOTHER division takes the same level 3 or
+ * admin in the division it leaves, for a login that reaches that division's
+ * orders only through its Purchasing role (the owner's call of 2027-01-01,
+ * review findings RB1/RB2); a login whose own role there changes orders
+ * (level 2 and up) moves them as before. So:
+ *
+ *  - central purchasing (Purchasing level 2, level 3 or admin, Turf level 1 +
+ *    Purchasing level 3, Paving level 3 + Purchasing level 3 on a Turf order)
+ *    sees no other division on a division's order: the desk row and the phone
+ *    card show the division as text, with "Moving this order to another
+ *    division takes level 3 or admin in <division>."; a division's own level
+ *    2 and up, and every login on a General order, get the select as before.
+ *    A stale select handing setDivision another division is refused on the
+ *    page, no request. A General order central purchasing moves into Turf
+ *    says, once it lands, that moving it out of Turf, or deleting it, takes
+ *    level 3 or admin in Turf, and is drawn with the division as text;
+ *  - the page live since the move-to-General rule merged (purchase-orders.html
+ *    at 76923dba, from git; PR 687), which still offers Paving on a Turf
+ *    order: chosen, the server refuses it (403) and the page puts the order
+ *    back in Turf at once with the reason, keeps a title typed just before
+ *    (saved to Turf), and it stays so through the page's own re-read — no
+ *    reload. Its red toast starts with its own words "Could not move PO-x to
+ *    General: " before the reason, which names Paving (pinned, as the PR says);
+ *    the page from before that rule (0a984e9b), still in tabs opened before
+ *    it, is answered so it puts the order back too;
+ *  - this page signed in as Turf level 2 + Purchasing level 3, its Turf role
+ *    taken away since: the server refuses the move (403), the page puts it
+ *    back with the reason, "Not moved", the typed title saved to Turf, no
+ *    retry loop.
+ *
+ * Checks marked (control) pass on 70005166 too (sections 1–3), on 14e847d
+ * (sections 4–7) and on 76923dba (sections 8–10).
  *
  * Company Z30BR. Every order id starts "z30b-" (purchase_orders.id is one key
  * across companies), and every row stored is deleted at the end. Invented
@@ -126,6 +156,15 @@ let PR_PAGE = null;
 try { PR_PAGE = execFileSync('git', ['-C', ROOT, 'show', `${PR_SHA}:purchase-orders.html`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }); }
 catch { PR_PAGE = null; }
 
+// The page with the move-to-General rule (before the move-out rule; live on
+// main since PR 687 merged), and the page from before that rule, for
+// section 9.
+const B1_SHA = '76923dba266edac4b4800dcdc860efb0293888e3';
+const MAIN_SHA = '0a984e9bc5cd7f0ecf5655c070a5221de410a73f';
+const gitPage = sha => { try { return execFileSync('git', ['-C', ROOT, 'show', `${sha}:purchase-orders.html`], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }); } catch { return null; } };
+const B1_PAGE = gitPage(B1_SHA);
+const MAIN_PAGE = gitPage(MAIN_SHA);
+
 const CO = 'Z30BR';
 const P = 'z30b-';
 const GENERAL = 'purchase_orders';
@@ -146,6 +185,14 @@ const MOVE_LOGINS = [
   ['z30b.t3p3', 'Turf L3 + Purchasing L3',  { turf: 'level3', purchase_orders: 'level3' }, null],
   ['z30b.stale', 'Turf L2 + Purchasing L3 (signed in as Turf L3)', { turf: 'level2', purchase_orders: 'level3' }, null,
     { turf: 'level3', purchase_orders: 'level3' }],
+];
+// Sections 8 and 10's own logins.
+const OUT_LOGINS = [
+  ['z30b.buy2', 'Purchasing L2',             { purchase_orders: 'level2' },                   null],
+  ['z30b.t1p3', 'Turf L1 + Purchasing L3',   { turf: 'level1', purchase_orders: 'level3' },   null],
+  ['z30b.p3b3', 'Paving L3 + Purchasing L3', { paving: 'level3', purchase_orders: 'level3' }, null],
+  ['z30b.stale2', 'Purchasing L3 (signed in as Turf L2 + Purchasing L3)', { purchase_orders: 'level3' }, null,
+    { turf: 'level2', purchase_orders: 'level3' }],
 ];
 const TOKENS = {};
 const USERS = {};
@@ -174,7 +221,7 @@ async function callApi(method, url, body, as) {
 async function setUp() {
   await cleanUp();
   await q("INSERT INTO companies (code, name, allowed_divisions) VALUES ($1, 'Z30 Browser Co', '{turf,paving,kiewit,mansio,quarry,purchase_orders}')", [CO]);
-  for (const [u, , roles, , signedIn] of LOGINS.concat(MOVE_LOGINS)) {
+  for (const [u, , roles, , signedIn] of LOGINS.concat(MOVE_LOGINS, OUT_LOGINS)) {
     const row = { role: 'level1', division_roles: roles, divisions: null,
       allowed_divisions: DIVS, is_platform_admin: false };
     const access = auth.accessFromRow(row);
@@ -508,13 +555,19 @@ async function generalOffered(browser) {
         }
         const want = offersGeneral(roles, d);
         const changed = !want && upOK(lvl(roles, GENERAL));
+        // Where this login may move the order nowhere (central purchasing on a
+        // division's order, section 8) there is no select at all: General is
+        // not offered either.
         ok(`${changed ? '' : '(control) '}${label}, ${LABEL[d]} order: General ${want ? 'offered' : 'not offered'}`,
-          Array.isArray(opt) && opt.includes(GENERAL) === want, opt);
+          want ? Array.isArray(opt) && opt.includes(GENERAL) : !(opt || []).includes(GENERAL), opt);
       }
-      // Moves between divisions, and out of General, as before.
-      if (upOK(lvl(roles, GENERAL))) {
+      // A division's own logins between divisions, and out of General, as
+      // before (central purchasing's Turf order is section 8's).
+      if (upOK(lvl(roles, GENERAL)) && upOK(lvl(roles, 'turf'))) {
         const turf = got[orders.turf.id] || [];
         ok(`(control) ${label}: the Turf order's select still offers the other divisions`, ['paving', 'kiewit', 'mansio', 'quarry'].every(d => turf.includes(d)), turf);
+      }
+      if (upOK(lvl(roles, GENERAL))) {
         const gen = got[orders[GENERAL].id] || [];
         ok(`(control) ${label}: the General order's select offers General (where it is) and every division`, gen.includes(GENERAL) && SRC.every(d => gen.includes(d)), gen);
       }
@@ -697,10 +750,12 @@ async function stalePage(browser) {
 }
 
 // ── 7. A General order moved into a division: who is told they cannot move it back ─
-// Central purchasing may move a General order into Turf (out of General is
-// open), but not back to General, nor delete it there. Once the move lands,
-// the page says so, with who can. Level 3 or admin in Turf, and moves between
-// divisions, get no such note (controls).
+// Turf level 2 + Purchasing level 3 may move a General order into Turf (out of
+// General is open), but not back to General, nor delete it there. Once the
+// move lands, the page says so, with who can. Level 3 or admin in Turf, and
+// moves between divisions, get no such note (controls). Central purchasing,
+// which may not move it out of Turf at all since the move-out rule, is told
+// that instead (section 8).
 const moveNote = page => page.evaluate(() => {
   const el = document.getElementById('toast');
   return el && el.classList.contains('show') && /Moving it back to General/.test(el.textContent) ? { text: el.textContent, err: el.classList.contains('err') } : null;
@@ -708,7 +763,7 @@ const moveNote = page => page.evaluate(() => {
 async function movedIn(browser) {
   for (const [where, opts, phone] of [['desk 1280', DESK, false], ['phone 390×844', PHONE, true]]) {
     console.log(`\n7. A General order moved into Turf Management on this page — ${where}`);
-    for (const [u, label, told] of [['z30b.buy3', 'Purchasing L3', true], ['z30b.t3p3', 'Turf L3 + Purchasing L3', false]]) {
+    for (const [u, label, told] of [['z30b.t2p3', 'Turf L2 + Purchasing L3', true], ['z30b.t3p3', 'Turf L3 + Purchasing L3', false]]) {
       const orders = await seedOrders();
       const { ctx, page, st } = await openPage(browser, u, opts, { expectOrders: DIVS.length });
       if (phone) await openAllCards(page);
@@ -728,8 +783,8 @@ async function movedIn(browser) {
       } else {
         ok(`(control) ${label}: no such note (level 3 in Turf moves it back and deletes it)`, !note, note);
       }
-      if (u === 'z30b.buy3') {
-        // Between divisions: moving it back is still theirs — no note.
+      if (u === 'z30b.t2p3') {
+        // Between divisions (its own Turf level): no note about General.
         const turf = orders.turf;
         await sel(turf.id).selectOption('paving');
         const moved = await until(async () => (await storedIn('paving', turf.id)) && !(await orderOnPage(page, turf.id)).unsaved, 8000);
@@ -738,11 +793,310 @@ async function movedIn(browser) {
           return el && el.classList.contains('show') && /Moving it back to General/.test(el.textContent) && /Paving/.test(el.textContent) ? el.textContent : null;
         }), 2000);
         ok(`(control) ${label}: a Turf order moved to Paving lands with no such note`, moved && !n2, { moved, n2 });
+        // Paving it reaches only through Purchasing: once there, moving it on
+        // (or deleting it) takes level 3 or admin in Paving, and the page says so.
+        const num = (await orderOnPage(page, turf.id) || {}).num;
+        const want = `${num} moved to Paving. Moving it out of Paving, or deleting it, takes level 3 or admin in Paving.`;
+        const n3 = await until(async () => { const x = await toastNow(page); return x && x.text === want ? x : null; }, 3000);
+        ok(`${label}: and it is told moving it out of Paving, or deleting it, takes level 3 or admin in Paving`, moved && n3 && !n3.err, n3 || await toastNow(page));
       }
       ok(`(control) ${label}: no script errors`, st.errors.length === 0, st.errors);
       await ctx.close();
       await clearOrders();
     }
+  }
+}
+
+// ── 8. Central purchasing sees no other division on a division's order ─────
+// Moving a division's order into ANOTHER division takes level 3 or admin in
+// that division for a login that reaches its orders only through Purchasing
+// (the owner's call of 2027-01-01, review findings RB1/RB2): such a login
+// holding level 3 elsewhere could move the order there and delete it. So the
+// desk row and the phone card show the division as text, with who moves it,
+// where this login may move the order nowhere; a division's own level 2 and
+// up, and every login on a General order, get the select as before.
+/** May move an order out of `d`: out of General, as before; out of a division, with its own role there at level 2 and up. */
+const movesOut = (roles, d) => d === GENERAL || upOK(lvl(roles, d));
+/** May change `d`'s orders at all: its own role there, or Purchasing's, at level 2 and up (Purchasing reaches every list here). */
+const changes = (roles, d) => upOK(lvl(roles, d)) || upOK(lvl(roles, GENERAL));
+const FIXED_NOTE = d => `Moving this order to another division takes level 3 or admin in ${LABEL[d]}.`;
+/** Each order's Division as drawn: the select's options (and whether it is disabled), or the text and its note. */
+function divisionCell(page, phone) {
+  return page.evaluate(phone => {
+    const vis = el => { if (!el) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+    const out = {};
+    for (const po of purchaseOrders) {
+      const host = document.querySelector(phone ? `#po-cards .po-card[data-po-row="${CSS.escape(po.id)}"]` : `#po-body tr.po-head[data-po-row="${CSS.escape(po.id)}"]`);
+      const sel = host ? host.querySelector('select[aria-label="Division"]') : null;
+      const fixed = host ? host.querySelector('.div-fixed') : null;
+      const note = host ? host.querySelector('.div-fixed-note') : null;
+      const nr = note ? note.getBoundingClientRect() : null;
+      out[po.id] = {
+        options: vis(sel) ? [...sel.options].map(o => o.value) : null,
+        disabled: sel ? sel.disabled : null,
+        text: vis(fixed) ? fixed.textContent.trim() : null,
+        note: vis(note) ? note.textContent.trim() : null,
+        // On screen and not cut off: inside the page's width, every line shown.
+        noteFits: nr ? nr.left >= 0 && nr.right <= window.innerWidth + 1 && note.scrollWidth <= note.clientWidth + 1 : null,
+      };
+    }
+    return out;
+  }, phone);
+}
+const divSelect = (page, phone, id) => (phone ? page.locator(`#po-cards .po-card[data-po-row="${id}"] select[aria-label="Division"]`)
+  : page.locator(`#po-body tr.po-head[data-po-row="${id}"] select[aria-label="Division"]`)).first();
+async function noOtherDivisions(browser) {
+  const who = [
+    ['z30b.buy3', 'Purchasing L3', LOGINS[0][2]],
+    ['z30b.buyA', 'Purchasing admin', LOGINS[1][2]],
+    ['z30b.buy2', 'Purchasing L2', OUT_LOGINS[0][2]],
+    ['z30b.t1p3', 'Turf L1 + Purchasing L3', OUT_LOGINS[1][2]],
+    ['z30b.p3b3', 'Paving L3 + Purchasing L3', OUT_LOGINS[2][2]],
+    ['z30b.t2p3', 'Turf L2 + Purchasing L3', LOGINS[2][2]],
+    ['z30b.t3p3', 'Turf L3 + Purchasing L3', MOVE_LOGINS[0][2]],
+    ['z30b.divA', 'admin in every division', ALL],
+  ];
+  for (const [where, opts, phone] of [['desk 1280', DESK, false], ['phone 390×844', PHONE, true]]) {
+    console.log(`\n8. Who is offered other divisions in an order's Division — ${where}`);
+    for (const [u, label, roles] of who) {
+      const orders = await seedOrders();
+      const { ctx, page, st } = await openPage(browser, u, opts, { expectOrders: DIVS.length });
+      if (phone) await openAllCards(page);
+      const got = await divisionCell(page, phone);
+      for (const d of SRC) {
+        const cell = got[orders[d].id] || {};
+        const others = SRC.filter(t => t !== d && changes(roles, t));
+        if (!changes(roles, d)) {
+          ok(`(control) ${label}, ${LABEL[d]} order: its Division select is drawn disabled, as before`, Array.isArray(cell.options) && cell.disabled === true, cell);
+        } else if (movesOut(roles, d)) {
+          ok(`(control) ${label}, ${LABEL[d]} order: its Division select offers the other divisions it adds orders to (${others.map(t => LABEL[t]).join(', ')})`,
+            Array.isArray(cell.options) && others.every(t => cell.options.includes(t)), cell);
+        } else {
+          ok(`${label}, ${LABEL[d]} order: no Division select — the division as text ("${LABEL[d]}") and "${FIXED_NOTE(d)}"`,
+            cell.options === null && cell.text === LABEL[d] && cell.note === FIXED_NOTE(d), cell);
+          if (d === 'turf') ok('  the note is on screen and not cut off', cell.noteFits === true, cell);
+        }
+      }
+      const gen = got[orders[GENERAL].id] || {};
+      if (changes(roles, GENERAL)) {
+        ok(`(control) ${label}: the General order's select offers every division it adds orders to`,
+          Array.isArray(gen.options) && SRC.filter(t => changes(roles, t)).every(t => gen.options.includes(t)), gen);
+      }
+      if (u === 'z30b.buy3') {
+        // A select drawn before the order was stored in a division can still
+        // hand setDivision another division: refused on the page, said, no request.
+        const id = orders.turf.id;
+        const before = st.posts.length;
+        await page.evaluate(id => setDivision(id, 'paving'), id);
+        await sleep(600);
+        const onPage = await orderOnPage(page, id);
+        const t = await toastNow(page);
+        ok(`${label}: setDivision(Turf order, Paving) from a stale select: the order stays in Turf with its number, no request, a red toast says who moves it`,
+          onPage && onPage.division === 'turf' && onPage.num === orders.turf.po_number && st.posts.length === before
+            && t && t.err && t.text === `Moving ${orders.turf.po_number} to Paving takes level 3 or admin in Turf Management.`
+            && await storedIn('turf', id) && !(await storedIn('paving', id)),
+          { onPage, posts: st.posts.slice(before), t });
+        // Out of General is open: the General order moved into Turf lands, and
+        // then it is told it cannot move it out of Turf (nor delete it) and
+        // the order is drawn with its division as text.
+        const g = orders[GENERAL];
+        await divSelect(page, phone, g.id).selectOption('turf');
+        const landed = await until(async () => (await storedIn('turf', g.id)) && !(await orderOnPage(page, g.id)).unsaved, 8000);
+        ok(`(control) ${label}: Turf chosen on the General order moves it (stored in Turf)`, landed && !(await storedIn(GENERAL, g.id)), st.posts.slice(-2));
+        const num = (await orderOnPage(page, g.id) || {}).num;
+        const want = `${num} moved to Turf Management. Moving it out of Turf Management, or deleting it, takes level 3 or admin in Turf Management.`;
+        const note = await until(async () => { const x = await toastNow(page); return x && x.text === want ? x : null; }, 3000);
+        ok(`${label}: once it lands, a toast says moving it out of Turf Management, or deleting it, takes level 3 or admin in Turf Management`,
+          note && !note.err, note || await toastNow(page));
+        await sleep(3500);
+        const still = await toastNow(page);
+        ok('  and it stays up long enough to read (still shown after 3.5 s)', Boolean(note) && still && still.text === want, still);
+        await page.evaluate(() => { if (document.activeElement && document.activeElement.blur) document.activeElement.blur(); });
+        const drawn = await until(async () => { const c = (await divisionCell(page, phone))[g.id]; return c && c.text ? c : null; }, 4000);
+        ok('  and the order is drawn with its division as text now (no select offering other divisions or General)',
+          drawn && drawn.options === null && drawn.text === 'Turf Management' && drawn.note === FIXED_NOTE('turf'), drawn || (await divisionCell(page, phone))[g.id]);
+      }
+      if (u === 'z30b.t3p3') {
+        // A division's own level 3 still moves its order to another division.
+        const id = orders.turf.id;
+        await divSelect(page, phone, id).selectOption('paving');
+        const landed = await until(async () => (await storedIn('paving', id)) && !(await orderOnPage(page, id)).unsaved, 8000);
+        ok(`(control) ${label}: Paving chosen on the Turf order moves it (stored in Paving, not Turf)`, landed && !(await storedIn('turf', id)), st.posts.slice(-2));
+      }
+      ok(`(control) ${label}: no script errors`, st.errors.length === 0, st.errors);
+      await ctx.close();
+      await clearOrders();
+    }
+  }
+}
+
+// ── 9. Pages open since before the move-out rule, today's server ───────────
+// a) The page at 76923dba (the move-to-General rule, not this one; live on
+//    main since PR 687 merged) still offers Paving on a Turf order to central
+//    purchasing. Its saves are
+//    marked for a put-back, so the server refuses the move with the reason
+//    and the order as stored in Turf (403), and that page puts the order back
+//    there at once and saves what else it owed (a title typed just before) —
+//    surviving its own re-read of the lists. No reload.
+// b) The page from before the move-to-General rule (0a984e9b, still in tabs
+//    opened before PR 687 merged) sends no mark: it is answered as for an
+//    order living in Turf ("moved", the one answer it puts an order back on),
+//    nothing is stored, and what it sent is kept in the reject log.
+async function olderPagesOut(browser) {
+  for (const [where, opts, phone] of [['desk 1280', DESK, false], ['phone 390×844', PHONE, true]]) {
+    if (!B1_PAGE) { console.log(`\n9a. (skipped: ${B1_SHA.slice(0, 8)} is not in this clone)`); }
+    else {
+      console.log(`\n9a. The Purchase Orders page live since the move-to-General rule (${B1_SHA.slice(0, 8)}; it still offers Paving on a Turf order), today's server, Purchasing L3 — ${where}`);
+      const orders = await seedOrders();
+      const { ctx, page, st } = await openPage(browser, 'z30b.buy3', opts, { old: B1_PAGE, expectOrders: DIVS.length });
+      await page.evaluate(() => { window.__notReloaded = true; });
+      if (phone) await openAllCards(page);
+      const turf = orders.turf;
+      const opt = (await divisionOptions(page, phone))[turf.id];
+      ok('(control) that page offers Paving on the Turf order', Array.isArray(opt) && opt.includes('paving'), opt);
+      const host = phone ? `#po-cards .po-card[data-po-row="${turf.id}"]` : `#po-body tr.po-head[data-po-row="${turf.id}"]`;
+      const typed = 'Fill sand, typed on that page before the move';
+      await watchIndicator(page);
+      const box = phone ? page.locator(`${host} .field`, { hasText: 'Description' }).locator('input') : page.locator(`${host} input[placeholder="Material / description"]`);
+      await box.first().fill(typed);
+      if (Array.isArray(opt) && opt.includes('paving')) await divSelect(page, phone, turf.id).selectOption('paving');
+      await until(async () => st.posts.some(x => x.id === turf.id && x.from === 'turf'), 8000);
+      const post = st.posts.find(x => x.id === turf.id && x.from === 'turf');
+      ok('its move (POST from Turf into Paving, marked for a put-back) is refused (403) with the reason and the order as stored in Turf',
+        post && post.marked && post.status === 403 && post.answer && post.answer.moveRefused && post.answer.moveRefused.division === 'turf'
+          && post.answer.moveRefused.purchaseOrder && post.answer.moveRefused.purchaseOrder.po_number === turf.po_number
+          && post.answer.detail === 'Moving a Turf Management order to Paving takes level 3 or admin in Turf Management. Your Purchasing level can change the order but not move it out of Turf Management.', post);
+      const t = await until(() => page.evaluate(() => {
+        const el = document.getElementById('toast');
+        return el && el.classList.contains('show') && /Could not move/.test(el.textContent) ? { text: el.textContent, err: el.classList.contains('err') } : null;
+      }), 6000);
+      // That page's words before the reason are its own ("… to General: "),
+      // built before this rule; the reason after them names Paving.
+      ok('that page says why in a red toast: the order by its stored number, and the reason (level 3 or admin in Turf Management)',
+        t && t.err && t.text.startsWith(`Could not move ${turf.po_number} to `)
+          && t.text.includes('Moving a Turf Management order to Paving takes level 3 or admin in Turf Management.'), t);
+      // The PR text quotes this toast for tabs open from before: that page's
+      // own "to General: " and then the server's reason, whole.
+      ok('  (as the PR text says) its words: "Could not move <number> to General: " and then the whole reason',
+        t && t.text.trim() === `Could not move ${turf.po_number} to General: Moving a Turf Management order to Paving takes level 3 or admin in Turf Management. Your Purchasing level can change the order but not move it out of Turf Management.`, t);
+      const shown = await page.evaluate(() => window.__indicator.slice());
+      ok('  and its save indicator reads "Not moved"', shown.includes('Not moved'), shown);
+      const back = await until(async () => { const o = await orderOnPage(page, turf.id); return o && o.division === 'turf' && o.num === turf.po_number ? o : null; }, 6000);
+      ok('the order is back in Turf on that page at once, with its stored number, one copy', back && back.copies === 1 && back.savedAt === 'turf', back || await orderOnPage(page, turf.id));
+      ok('  drawn as a Turf order on screen, with its stored number', await drawnInTurf(page, phone, turf.id, turf.po_number));
+      const saved = await until(async () => { const o = await storedOrder('turf', turf.id); return o && o.title === typed ? o : null; }, 8000);
+      ok('the title typed before the move is kept and saved to Turf; nothing stored in Paving', saved && saved.po_number === turf.po_number && !(await storedIn('paving', turf.id)),
+        saved || await storedOrder('turf', turf.id));
+      await until(async () => !(await orderOnPage(page, turf.id)).unsaved, 6000);
+      await page.evaluate(() => (typeof _pollNow === 'function' ? _pollNow() : null)).catch(() => {});
+      await sleep(900);
+      const moves = st.posts.filter(x => x.id === turf.id && x.from);
+      const now = await orderOnPage(page, turf.id);
+      ok('  still in Turf after that page reads the lists again: nothing owed, one move sent, no reload',
+        now && !now.unsaved && now.division === 'turf' && now.num === turf.po_number && moves.length === 1 && await drawnInTurf(page, phone, turf.id, turf.po_number)
+          && await page.evaluate(() => window.__notReloaded === true),
+        { now, moves: moves.map(x => [x.division, x.from, x.status]) });
+      ok('(control) no script errors', st.errors.length === 0, st.errors);
+      await ctx.close();
+      await clearOrders();
+    }
+    if (!MAIN_PAGE) { console.log(`\n9b. (skipped: ${MAIN_SHA.slice(0, 8)} is not in this clone)`); continue; }
+    console.log(`\n9b. The Purchase Orders page from before the move-to-General rule (${MAIN_SHA.slice(0, 8)}), today's server, Purchasing L3, Paving chosen on a Turf order — ${where}`);
+    const orders = await seedOrders();
+    const { ctx, page, st } = await openPage(browser, 'z30b.buy3', opts, { old: MAIN_PAGE, expectOrders: DIVS.length });
+    await page.evaluate(() => { window.__notReloaded = true; });
+    if (phone) await openAllCards(page);
+    const turf = orders.turf;
+    const opt = (await divisionOptions(page, phone))[turf.id];
+    ok('(control) that page offers Paving on the Turf order', Array.isArray(opt) && opt.includes('paving'), opt);
+    const host = phone ? `#po-cards .po-card[data-po-row="${turf.id}"]` : `#po-body tr.po-head[data-po-row="${turf.id}"]`;
+    const typed = 'Bank run gravel, typed on the older page before the move';
+    const box = phone ? page.locator(`${host} .field`, { hasText: 'Description' }).locator('input') : page.locator(`${host} input[placeholder="Material / description"]`);
+    await box.first().fill(typed);
+    if (Array.isArray(opt) && opt.includes('paving')) await divSelect(page, phone, turf.id).selectOption('paving');
+    await until(async () => st.posts.some(x => x.id === turf.id && x.from === 'turf'), 8000);
+    const post = st.posts.find(x => x.id === turf.id && x.from === 'turf');
+    ok('its move (not marked) is refused: nothing stored in Paving, answered as living in Turf (moved, refused, with the reason)',
+      post && !post.marked && post.status === 200 && post.answer && post.answer.moved === true && post.answer.refused === true && post.answer.division === 'turf'
+        && /takes level 3 or admin in Turf Management/.test(post.answer.detail || '') && !(await storedIn('paving', turf.id)), post);
+    const back = await until(async () => { const o = await orderOnPage(page, turf.id); return o && o.division === 'turf' && o.num === turf.po_number ? o : null; }, 8000);
+    ok('the page puts the order back: in Turf, with its stored number, one copy, nothing owed', back && back.copies === 1 && !back.unsaved && back.savedAt === 'turf', back || await orderOnPage(page, turf.id));
+    ok('  drawn as a Turf order on screen, with its stored number', await drawnInTurf(page, phone, turf.id, turf.po_number));
+    const t = await toastNow(page);
+    ok('  a red toast says where it is ("… was moved to Turf Management.")', t && t.err && t.text.includes('was moved to Turf Management'), t);
+    const rj = await q('SELECT scope, division, answer, username, payload FROM record_tombstone_rejects WHERE company_code = $1 AND record_id = $2', [CO, turf.id]);
+    ok('  the title typed before the move is kept in the reject log: one "moved" row, under Paving, for the Turf change log, by the login, with the title',
+      rj.length === 1 && rj[0].answer === 'moved' && rj[0].scope === 'paving' && rj[0].division === 'turf' && rj[0].username === 'z30b.buy3'
+        && rj[0].payload && rj[0].payload.title === typed, rj);
+    const stTurf = await storedOrder('turf', turf.id);
+    ok('  stored as it was: in Turf, same number and title', stTurf && stTurf.po_number === turf.po_number && stTurf.title === turf.title, stTurf);
+    await page.evaluate(() => (typeof _pollNow === 'function' ? _pollNow() : null)).catch(() => {});
+    await sleep(800);
+    const after = await orderOnPage(page, turf.id);
+    ok('  still in Turf after the page reads the lists again, no second move sent, and no reload', after && after.division === 'turf'
+      && st.posts.filter(x => x.id === turf.id && x.from === 'turf').length === 1 && await page.evaluate(() => window.__notReloaded === true),
+      { after, posts: st.posts.filter(x => x.id === turf.id).map(x => [x.division, x.from, x.status]) });
+    ok('(control) no script errors', st.errors.length === 0, st.errors);
+    await ctx.close();
+    await clearOrders();
+  }
+}
+
+// ── 10. This page with the Turf role taken away since sign-in ──────────────
+// Signed in as Turf level 2 + Purchasing level 3 (so the page offers Paving
+// on a Turf order), its Turf role taken away since: it now reaches Turf only
+// through Purchasing, so the server refuses the move (403, with the reason
+// and the order as stored), and the page puts the order back in Turf at once,
+// says why in a red toast, reads "Not moved", and keeps a title typed just
+// before the move — saved to Turf. No retry loop.
+async function staleOut(browser) {
+  for (const [where, opts, phone] of [['desk 1280', DESK, false], ['phone 390×844', PHONE, true]]) {
+    console.log(`\n10. This page, signed in as Turf L2 + Purchasing L3, its Turf role taken away since — ${where}`);
+    const orders = await seedOrders();
+    const { ctx, page, st } = await openPage(browser, 'z30b.stale2', opts, { expectOrders: DIVS.length });
+    await page.evaluate(() => { window.__notReloaded = true; });
+    if (phone) await openAllCards(page);
+    const turf = orders.turf;
+    const opt = (await divisionOptions(page, phone))[turf.id];
+    ok('(control) the page offers Paving on the Turf order (it still holds Turf L2)', Array.isArray(opt) && opt.includes('paving'), opt);
+    const host = phone ? `#po-cards .po-card[data-po-row="${turf.id}"]` : `#po-body tr.po-head[data-po-row="${turf.id}"]`;
+    const title = 'Stone dust, typed before the move';
+    await watchIndicator(page);
+    const box = phone ? page.locator(`${host} .field`, { hasText: 'Description' }).locator('input') : page.locator(`${host} input[placeholder="Material / description"]`);
+    await box.first().fill(title);
+    if (Array.isArray(opt) && opt.includes('paving')) await divSelect(page, phone, turf.id).selectOption('paving');
+    await until(async () => st.posts.some(x => x.id === turf.id && x.from === 'turf'), 8000);
+    const post = st.posts.find(x => x.id === turf.id && x.from === 'turf');
+    const REASON = 'Moving a Turf Management order to Paving takes level 3 or admin in Turf Management. Your Purchasing level can change the order but not move it out of Turf Management.';
+    ok('its move is marked for a put-back and refused (403) with the reason, where the move was for, and the order as stored in Turf',
+      post && post.marked && post.status === 403 && post.answer && post.answer.moveRefused && post.answer.moveRefused.division === 'turf'
+        && post.answer.moveRefused.to === 'paving' && post.answer.moveRefused.purchaseOrder && post.answer.moveRefused.purchaseOrder.po_number === turf.po_number
+        && post.answer.detail === REASON, post);
+    const t = await until(() => page.evaluate(() => {
+      const el = document.getElementById('toast');
+      return el && el.classList.contains('show') && /Could not move/.test(el.textContent) ? { text: el.textContent, err: el.classList.contains('err') } : null;
+    }), 6000);
+    ok('the page says why in a red toast, naming the order by its stored number and where the move was for',
+      t && t.err && t.text === `Could not move ${turf.po_number} to Paving: ${REASON}`, t);
+    const shown = await page.evaluate(() => window.__indicator.slice());
+    ok('  and its save indicator reads "Not moved"', shown.includes('Not moved'), shown);
+    const back = await until(async () => { const o = await orderOnPage(page, turf.id); return o && o.division === 'turf' && o.num === turf.po_number ? o : null; }, 6000);
+    ok('the order is back in Turf on the page at once, with its stored number, one copy', back && back.copies === 1 && back.savedAt === 'turf', back || await orderOnPage(page, turf.id));
+    ok('  drawn as a Turf order on screen, with its stored number', await drawnInTurf(page, phone, turf.id, turf.po_number));
+    const saved = await until(async () => { const o = await storedOrder('turf', turf.id); return o && o.title === title ? o : null; }, 8000);
+    ok('the title typed before the move is kept and saved to Turf; nothing stored in Paving', saved && saved.po_number === turf.po_number && !(await storedIn('paving', turf.id)),
+      saved || await storedOrder('turf', turf.id));
+    await until(async () => !(await orderOnPage(page, turf.id)).unsaved, 6000);
+    await page.evaluate(() => (typeof _pollNow === 'function' ? _pollNow() : null)).catch(() => {});
+    await sleep(900);
+    const moves = st.posts.filter(x => x.id === turf.id && x.from);
+    const now = await orderOnPage(page, turf.id);
+    ok('  nothing owed afterwards, and no retry loop: one move sent, still in Turf after the page reads the lists again, no reload',
+      now && !now.unsaved && now.division === 'turf' && moves.length === 1 && await page.evaluate(() => window.__notReloaded === true),
+      { now, moves: moves.map(x => [x.division, x.from, x.status]) });
+    ok('(control) no script errors', st.errors.length === 0, st.errors);
+    await ctx.close();
+    await clearOrders();
   }
 }
 
@@ -758,6 +1112,9 @@ async function movedIn(browser) {
     await prPage(browser);
     await stalePage(browser);
     await movedIn(browser);
+    await noOtherDivisions(browser);
+    await olderPagesOut(browser);
+    await staleOut(browser);
   } catch (e) {
     failed++;
     console.log('  ✗ crashed: ' + (e && e.stack || e));

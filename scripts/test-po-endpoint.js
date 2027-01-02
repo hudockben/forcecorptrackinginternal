@@ -236,8 +236,10 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
     }
   }
   {
+    // Moving an order out of a division into another takes the login's own
+    // role there at level 2 and up (the owner's call of 2027-01-01, below).
     const calls = [];
-    const handler = loadEndpoint({ roles: { purchase_orders: 'level3' }, calls });
+    const handler = loadEndpoint({ roles: { paving: 'level2', purchase_orders: 'level3' }, calls });
     const res = makeRes();
     await handler({ method: 'POST', query: { division: 'turf', from: 'paving' }, headers: AUTHED,
                     body: { purchaseOrder: PO } }, res);
@@ -261,7 +263,7 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
     // A half-landed move is still a save. Reporting it as a failure would have
     // the client retry from scratch and raise a second order.
     const handler = loadEndpoint({
-      roles: { purchase_orders: 'level3' },
+      roles: { paving: 'level2', purchase_orders: 'level3' },
       upsertResult: { ok: true, purchaseOrder: PO, rows: {}, staleCopy: true },
     });
     const res = makeRes();
@@ -507,22 +509,43 @@ const PO = { id: 'po1', po_number: 'PO-0001', title: 'Stone', lines: [{ id: 'L1'
   }
   {
     const calls = [];
-    const handler = loadEndpoint({ roles: { purchase_orders: 'level3' }, calls });
+    const handler = loadEndpoint({ roles: { quarry: 'level2', purchase_orders: 'level3' }, calls });
     const res = makeRes();
     await handler({ method: 'POST', query: { division: 'paving', from: 'quarry' }, headers: AUTHED,
                     body: { purchaseOrder: PO } }, res);
-    check('an order can move out of quarry onto a job division', res.statusCode === 200, JSON.stringify(res.body));
+    check('an order can move out of quarry onto a job division', res.statusCode === 200 && res.body.ok && !res.body.refused, JSON.stringify(res.body));
     check('  naming quarry as where it came from', calls[0] && calls[0].args.from === 'quarry'
       && calls[0].args.division === 'paving', JSON.stringify(calls[0] && calls[0].args));
   }
   {
     const calls = [];
-    const handler = loadEndpoint({ roles: { purchase_orders: 'level3' }, calls });
+    const handler = loadEndpoint({ roles: { paving: 'level2', purchase_orders: 'level3' }, calls });
     const res = makeRes();
     await handler({ method: 'POST', query: { division: 'quarry', from: 'paving' }, headers: AUTHED,
                     body: { purchaseOrder: PO } }, res);
-    check('and into quarry from one', res.statusCode === 200 && calls[0] && calls[0].args.from === 'paving',
+    check('and into quarry from one', res.statusCode === 200 && !res.body.refused && calls[0] && calls[0].args.from === 'paving',
       JSON.stringify(res.body));
+  }
+  {
+    // Central purchasing alone reaches Quarry's orders only through its
+    // Purchasing role, so it moves none of them into another division (the
+    // owner's call of 2027-01-01): a page save not marked for a put-back is
+    // answered as for an order living in Quarry, this page's is refused with
+    // the reason, and nothing is written either way.
+    for (const marked of [false, true]) {
+      const calls = [];
+      const handler = loadEndpoint({ roles: { purchase_orders: 'level3' }, calls });
+      const res = makeRes();
+      await handler({ method: 'POST', query: { division: 'paving', from: 'quarry' }, headers: AUTHED,
+                      body: Object.assign({ purchaseOrder: PO }, marked ? { putBackOnRefusal: true } : {}) }, res);
+      check(marked
+        ? 'central purchasing moving a quarry order to paving, from this page: refused (403) with the reason, nothing written'
+        : 'central purchasing moving a quarry order to paving, from a page before the rule: answered as living in quarry, nothing written',
+        (marked ? res.statusCode === 403 && res.body.moveRefused && res.body.moveRefused.division === 'quarry' && res.body.moveRefused.to === 'paving'
+                : res.statusCode === 200 && res.body.moved === true && res.body.refused === true && res.body.division === 'quarry')
+          && /takes level 3 or admin in Quarry/.test(res.body.detail || '') && !calls.some(c => c.fn === 'upsertPO' || c.fn === 'removePO' || c.fn === 'reconcileDailyLines'),
+        JSON.stringify({ status: res.statusCode, body: res.body, calls: calls.map(c => c.fn) }));
+    }
   }
   {
     const calls = [];

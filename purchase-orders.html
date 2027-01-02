@@ -156,6 +156,10 @@
        status it is in. Both can share the cell, so each leads with what it is. */
     .stamp { font-size: 0.6rem; color: var(--muted); margin-top: 0.2rem; white-space: nowrap; line-height: 1.3; }
     .stamp + .stamp { margin-top: 0.05rem; }
+    /* An order's division where this login may move it nowhere (central
+       purchasing on a division's order), with who moves it. */
+    .div-fixed { font-size: 0.8rem; padding: 0.15rem 0; }
+    .div-fixed-note { font-size: 0.62rem; color: var(--muted); margin-top: 0.15rem; line-height: 1.3; max-width: 12rem; }
     .stamp b { font-weight: 600; }
     .stamp span { white-space: nowrap; }   /* where it wraps, never mid-date */
     /* On a phone card the byline sits under a half-width field: let it wrap. */
@@ -677,6 +681,13 @@ function capsFor(division) {
     // rule it had before, Purchasing's level 3 and admin included — otherwise a
     // new order whose first save keeps failing could only go with a reload.
     canDiscard: canManage(own) || canManage(viaPurchasing),
+    // Moving an order OUT of this division into another one: the login's own
+    // role here at level 2 and up. A login that reaches this division's
+    // orders only through Purchasing needs level 3 or admin here, which is an
+    // own role — so it moves none of them out (the owner's call, 2027-01-01;
+    // poCapabilities canMoveOut on the server). Into General takes canDelete
+    // as well (mayMoveToGeneral).
+    canMoveOut: canUpload(own),
   };
 }
 
@@ -698,6 +709,22 @@ function removeShown(po) {
 function mayMoveToGeneral(po) {
   const at = _savedDivision[po.id];
   return !at || at === GENERAL || capsFor(at).canDelete;
+}
+
+/**
+ * May this login move the order into another division? Out of a division it
+ * is stored in, that takes the login's own role there at level 2 and up
+ * (capsFor().canMoveOut): central purchasing — reaching that division's
+ * orders only through Purchasing — needs level 3 or admin there, the level
+ * that deletes it there, since the move takes it off that division's list,
+ * and its job cost rows with it, into one where it may be deleted. The
+ * owner's call (2027-01-01); the server's POST asks the same (canMoveOut of
+ * `from`). An order stored in General, or never stored, may go anywhere this
+ * login adds orders.
+ */
+function mayMoveOut(po) {
+  const at = _savedDivision[po.id];
+  return !at || at === GENERAL || capsFor(at).canMoveOut;
 }
 
 // Page-level gating: what the toolbar offers. True when the user can act in at
@@ -1911,15 +1938,17 @@ function _letOrderGo(po) {
   if (had.length) dropOrderRows(po.id);
 }
 /**
- * A move of `po` to General the server refused (out of a division it takes
- * level 3 or admin there: api/purchase-orders.js POST). Nothing was stored.
- * What the move changed — the list, the number, the job and codes, the other
- * jobs and the job each delivery was on — is put back as stored in the list
- * the order stays in (`moveRefused.purchaseOrder`), and those edits are no
- * longer owed; anything else this page still owed for the order (a title
- * typed, a delivery) is saved there. Said in a red toast, with the reason. An
- * order the answer does not find there is let go and the lists read again,
- * which shows it wherever it is.
+ * A move of `po` out of a division the server refused (api/purchase-orders.js
+ * POST): into General, which takes level 3 or admin in that division; or into
+ * another division, which takes the same of a login that reaches it only
+ * through Purchasing. Nothing was stored. What the move changed — the list,
+ * the number, the job and codes, the other jobs and the job each delivery was
+ * on — is put back as stored in the list the order stays in
+ * (`moveRefused.purchaseOrder`), and those edits are no longer owed; anything
+ * else this page still owed for the order (a title typed, a delivery) is
+ * saved there. Said in a red toast, naming where the move was for
+ * (`moveRefused.to`), with the reason. An order the answer does not find
+ * there is let go and the lists read again, which shows it wherever it is.
  */
 function _putMoveBack(po, answer) {
   const back = (answer && answer.moveRefused) || {};
@@ -1928,7 +1957,8 @@ function _putMoveBack(po, answer) {
     ? back.purchaseOrder : null;
   const num = (stored && stored.po_number) || back.poNumber || 'the order';
   showSave('error', 'Not moved');
-  toast('Could not move ' + num + ' to General: ' + ((answer && (answer.detail || answer.error)) || 'the server refused it.'), 'err');
+  toast('Could not move ' + num + ' to ' + divLabel(String(back.to || GENERAL)) + ': '
+    + ((answer && (answer.detail || answer.error)) || 'the server refused it.'), 'err');
   if (!stored || !at || at === GENERAL) {
     _unsaved.delete(po.id);
     delete _savedDivision[po.id];
@@ -2055,9 +2085,10 @@ async function _savePOWrite(po) {
       editedLineIds:    editedLinesFor(po.id, sentEdits),
       editedLineFields: editedLineFieldsFor(po.id, sentEdits),
       editedFields:     [...sentFields.keys()],
-      // A move to General the server refuses is answered 403 with where the
-      // order stays, and this page puts it back (_putMoveBack). Without this
-      // the server answers as to a page from before the rule.
+      // A move out of a division the server refuses (to General, or to
+      // another division) is answered 403 with where the order stays, and
+      // this page puts it back (_putMoveBack). Without this the server
+      // answers as to a page from before the rules.
       putBackOnRefusal: true,
     });
 
@@ -2145,10 +2176,20 @@ async function _savePOWrite(po) {
       // Its first save landed: a ✕ drawn only because it was never stored
       // (removeShown, central purchasing on a division's order) goes now.
       if (!from && !capsFor(po._division).canDelete && capsFor(po._division).canDiscard && !isTyping()) render();
+      // An order moved into a division this login reaches only through
+      // Purchasing: it may not move the order out of it again (mayMoveOut),
+      // nor delete it there, so it is told who can once the move has landed,
+      // and the row is drawn again, which shows the division as text.
+      if (from && from !== po._division && !capsFor(po._division).canMoveOut) {
+        const where = divLabel(po._division);
+        toast((po.po_number || 'The order') + ' moved to ' + where + '. Moving it out of ' + where + ', or deleting it, takes level 3 or admin in ' + where + '.', 'long');
+        if (!isTyping()) render();
+        else document.addEventListener('focusout', () => setTimeout(() => { if (!isTyping()) render(); }, 0), { once: true });
+      }
       // A General order moved into a division this login may not delete in:
       // nor may it move the order back to General (mayMoveToGeneral), so it is
       // told who can, once the move has landed.
-      if (from && from !== po._division && from === GENERAL && !capsFor(po._division).canDelete) {
+      else if (from && from !== po._division && from === GENERAL && !capsFor(po._division).canDelete) {
         const where = divLabel(po._division);
         toast((po.po_number || 'The order') + ' moved to ' + where + '. Moving it back to General, or deleting it, takes level 3 or admin in ' + where + '.', 'long');
       }
@@ -2159,9 +2200,10 @@ async function _savePOWrite(po) {
     if (_inflight === 0) showSave('saved', 'Saved');
     return po;
   } catch (err) {
-    // A move to General refused (level 3 or admin in the division it is
-    // leaving): nothing was stored, so the order goes back where it is, with
-    // the reason — never retried, which would be refused on every poll.
+    // A move out of a division refused (to General, or by central purchasing
+    // to another division: level 3 or admin in the division it is leaving):
+    // nothing was stored, so the order goes back where it is, with the reason
+    // — never retried, which would be refused on every poll.
     if (err && err.status === 403 && err.data && err.data.moveRefused) {
       _saveEpoch++;
       _inflight = Math.max(0, _inflight - 1);
@@ -2447,6 +2489,14 @@ function setDivision(poId, value) {
   if (next === GENERAL && !mayMoveToGeneral(po)) {
     const at = _savedDivision[po.id];
     toast('Moving ' + (po.po_number || 'this order') + ' to General takes level 3 or admin in ' + divLabel(at) + '.', 'err');
+    render();
+    return;
+  }
+  // ...and another division, out of one this login reaches only through
+  // Purchasing (mayMoveOut). Back to where it is stored is no move.
+  if (next !== GENERAL && next !== _savedDivision[po.id] && !mayMoveOut(po)) {
+    const at = _savedDivision[po.id];
+    toast('Moving ' + (po.po_number || 'this order') + ' to ' + divLabel(next) + ' takes level 3 or admin in ' + divLabel(at) + '.', 'err');
     render();
     return;
   }
@@ -3579,8 +3629,19 @@ function divisionSelectHTML(po) {
   // General only where this login may move the order there (mayMoveToGeneral):
   // out of a division that takes level 3 or admin in it, which central
   // purchasing does not hold — the desk row and the phone card both draw this.
-  const offer = d => (capsFor(d).canEdit && loadedLists.has(d) && (d !== GENERAL || mayMoveToGeneral(po)))
+  // Another division likewise only where it may move the order out of the one
+  // it is stored in (mayMoveOut); back to that one is no move.
+  const at = _savedDivision[po.id];
+  const offer = d => (capsFor(d).canEdit && loadedLists.has(d)
+      && (d === GENERAL ? mayMoveToGeneral(po) : (d === at || mayMoveOut(po))))
     || po._division === d;
+  // Central purchasing on a division's order may move it nowhere: the
+  // division as text, and who moves it, instead of a list of one.
+  if (at && at !== GENERAL && po._division === at && capsFor(at).canEdit && !mayMoveOut(po)) {
+    const where = divLabel(at);
+    return '<div class="div-fixed" data-division="' + esc(at) + '">' + esc(where) + '</div>' +
+      '<div class="div-fixed-note">Moving this order to another division takes level 3 or admin in ' + esc(where) + '.</div>';
+  }
   const opts = [];
   if (offer(GENERAL)) {
     opts.push('<option value="' + GENERAL + '"' + (po._division === GENERAL ? ' selected' : '') + '>General — no division</option>');

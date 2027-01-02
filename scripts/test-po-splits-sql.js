@@ -987,11 +987,23 @@ const ORDER = () => ({
         editedFields: ['project_id', 'cost_code', 'sub_code', 'po_number'], editedLineFields: {} });
       ok('it cannot pull a paving order into turf (403)', r.statusCode === 403, r.body);
       ok('  the paving order and its cost row stay where they are', !!(await stored('rx27', 'paving')) && !!(await rowOf(pz1row)));
-      // Central purchasing, with no role in either division, still moves it.
+      // Central purchasing, with no role in either division, no longer moves
+      // it (the owner's call of 2027-01-01): moving an order out of Paving
+      // into another division takes level 3 or admin in Paving for a login
+      // that reaches Paving only through Purchasing. A page save that is not
+      // marked for a put-back is answered as for an order living in Paving.
       const clerk = await as({ purchase_orders: 'level2' });
       r = await clerk('POST', '/api/purchase-orders?division=turf&from=paving', { purchaseOrder: moving,
         editedFields: ['project_id', 'cost_code', 'sub_code', 'po_number'], editedLineFields: {} });
-      ok('central purchasing still moves an order between divisions', r.statusCode === 200 && r.body.ok
+      ok('central purchasing no longer moves an order between divisions: answered as living in Paving, nothing moved',
+        r.statusCode === 200 && r.body.moved === true && r.body.refused === true && r.body.division === 'paving'
+        && !(await stored('rx27', 'turf')) && !!(await stored('rx27', 'paving')), r.body);
+      ok('  the paving order keeps its number and its cost row', (await stored('rx27', 'paving') || {}).po_number === 'PV-0227' && !!(await rowOf(pz1row)));
+      // A login that holds Paving itself at level 2 still moves it.
+      const pavingEditor = await as({ turf: 'level2', paving: 'level2' });
+      r = await pavingEditor('POST', '/api/purchase-orders?division=turf&from=paving', { purchaseOrder: moving,
+        editedFields: ['project_id', 'cost_code', 'sub_code', 'po_number'], editedLineFields: {} });
+      ok('(control) a login holding Paving level 2 and Turf level 2 still moves it', r.statusCode === 200 && r.body.ok
         && !!(await stored('rx27', 'turf')) && !(await stored('rx27', 'paving')), r.body);
     }
   } catch (err) {
