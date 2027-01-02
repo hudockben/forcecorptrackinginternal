@@ -93,7 +93,11 @@ Module._load = function (request) {
     };
   }
   if (request === './lib/sync-normalized') {
-    return { syncForKey: (sql, co, key, value) => { SYNC_CALLS.push({ co, key, value }); return Promise.resolve({}); } };
+    return {
+      syncForKey: (sql, co, key, value) => { SYNC_CALLS.push({ co, key, value }); return Promise.resolve({}); },
+      // A sale's own mirror row (injectSalesRow, the correct action): nothing to check here.
+      syncOneQuarrySale: () => Promise.resolve({}),
+    };
   }
   return origLoad.apply(this, arguments);
 };
@@ -776,7 +780,7 @@ function pageTests() {
       stepOf(/<input type="number" id="f-price"[^>]*step="([\d.]+)"/));
     const grid2 = read('quarry.html');
     assert("and matches the grid's own price cell",
-      /step="\$\{form \? '0\.0001' : '0\.01'\}"[^\n]*oninput="updateSalesNumber\(\$\{i\}, 'pricePerTon'/.test(grid2));
+      /step="\$\{form \? '0\.0001' : '0\.01'\}"[^\n]*oninput="updateSalesNumber\(sIx\(this\), 'pricePerTon'/.test(grid2));
   }
   // The total is filled in, not asked for. readonly rather than disabled: a
   // disabled box is skipped by the browser's own focus order AND greyed to
@@ -824,7 +828,7 @@ function pageTests() {
   // scripts/test-quarry-sales-correct-browser.js drives them for real.
   assert('and marks it as one', /class="qss-row"/.test(grid));
   assert('a change to its date, tons or payment goes to the server on its own',
-    ['typeSaleDate(${i}, this)', 'typeSaleTons(${i}, this)', 'setSalePayment(${i}, this.value)'].every(f => grid.includes(f)));
+    ['typeSaleDate(sIx(this), this)', 'typeSaleTons(sIx(this), this)', 'setSalePayment(sIx(this), this.value)'].every(f => grid.includes(f)));
   assert('and so does a pit, employee, customer or product picked on it',
     /if \(isSalesSubmissionRow\(row\)\) \{[\s\S]{0,400}editSubmittedSale\(row, \{ \[idField\]: newId, \[nameField\]: value \}\);/.test(grid));
   assert('through the endpoint that corrects the submitter\'s list as well',

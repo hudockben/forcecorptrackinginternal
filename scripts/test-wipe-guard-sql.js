@@ -115,10 +115,14 @@ const JV = require(path.resolve(__dirname, '../api/lib/job-version.js'));
 const PAGE_REV = require(path.resolve(__dirname, '../api/lib/page-rev.js'));
 const FROM = { referer: 'https://app.example.test/tracker.html', 'user-agent': 'TestBrowser/1.0',
   'x-fct-page-rev': String(Math.max(PAGE_REV.MIN_PAGE_REV, PAGE_REV.MIN_LIST_REV || 0)) };
-// The Quarry page sends no build (7B-1: api/lib/quarry-entries.js refuses a
-// whole save of Sales Tracking from any page that does, as only the one-line
-// Quarry page of 7B-2 will), so a Sales Tracking save goes without it here.
+// Sales Tracking is saved one line at a time since the Quarry page's build 1
+// (7B-2, api/lib/quarry-entries.js): a whole save of it is what a tab opened
+// before that sends, with no build, and is refused before the wipe guard is
+// reached ("This page is out of date…"), whatever it keeps. Sent as such a
+// tab sends it here.
 const NO_BUILD = new Set(['fct_quarry_sales']);
+const isOldTab = r => r.code === 409 && r.body && r.body.error === 'Reload' && !r.body.wipe
+  && r.body.detail === PAGE_REV.RELOAD.detail;
 const run = (handler, method, query, body) => new Promise((resolve, reject) => {
   const headers = Object.assign({ authorization: 'Bearer t' }, FROM);
   if (query && NO_BUILD.has(query.key)) delete headers['x-fct-page-rev'];
@@ -213,7 +217,6 @@ async function cleanUp() {
       ['fct_conschedule_templates', [{ id: 't1', name: 'Field build', rows: [task(1)] }],
         [{ id: 't2', name: 'New template', rows: [task(2)] }]],
       ['fct_scale_manual', people(5), [person(50)]],
-      ['fct_quarry_sales', Array.from({ length: 16 }, (_, i) => sale(i + 1)), [sale(100)]],
       ['fct_quarry_inventory', { basis: 'final', openings: [{ id: 'o1', tons: 500 }, { id: 'o2', tons: 300 }], adjustments: [{ id: 'a1', tons: -5 }] },
         { basis: 'final', openings: [{ id: 'o9', tons: 10 }], adjustments: [] }],
       ['fct_quarry_lists', { customer: [{ id: 'c1', name: 'Alder' }, { id: 'c2', name: 'Birch' }], product: [{ id: 'q1', name: '2A Stone' }], equipment: [], tasks: [], employees: [], location: [{ id: 'l1', name: 'North Pit' }] },
@@ -236,6 +239,11 @@ async function cleanUp() {
       assert(`${key}: refused (409 Reload, with the counts)`, isWipe(r), JSON.stringify(r));
       assert(`${key}: the stored list is as it was`, same(await stored(key), before));
     }
+    await seed('fct_quarry_sales', Array.from({ length: 16 }, (_, i) => sale(i + 1)));
+    const oldSales = await put('fct_quarry_sales', [sale(100)]);
+    assert('fct_quarry_sales: refused before the wipe guard, as a tab from before the one-line page (409 Reload, out of date)',
+      isOldTab(oldSales), JSON.stringify(oldSales));
+    assert('fct_quarry_sales: the stored list is as it was', same(await stored('fct_quarry_sales'), Array.from({ length: 16 }, (_, i) => sale(i + 1))));
     const peopleRefusal = await (async () => { await seed('fct_crm_people', people(12)); return put('fct_crm_people', [person(99)]); })();
     assert('the detail names what would have been lost',
       /erased 12 saved contacts/.test(peopleRefusal.body && peopleRefusal.body.detail), JSON.stringify(peopleRefusal.body));
@@ -264,12 +272,17 @@ async function cleanUp() {
     await seed('fct_crm_people', people(12));
     const reimported = people(12).map((p, i) => Object.assign({}, p, { id: 'new' + i }));
     assert('the same 12 contacts re-imported with new ids (Replace all of the same file)', ok(await put('fct_crm_people', reimported)));
+    // Sales Tracking: these were whole saves of an ordinary kind; a page sends
+    // them as one-line ops now (the server gives a line stored without an id
+    // its own at the first read, and Delete N Rows is one multi-op), and the
+    // old tab's whole save is refused whatever it keeps.
     await seed('fct_quarry_sales', Array.from({ length: 12 }, (_, i) => { const { id, ...s } = sale(i + 1); return s; }));
     const minted = Array.from({ length: 12 }, (_, i) => Object.assign(sale(i + 1), { id: 'minted-' + i }));
     minted[3].tons = 99;
-    assert('sales stored without ids, given ids at load, one edited', ok(await put('fct_quarry_sales', minted)));
+    assert('sales stored without ids, given ids at load by an old tab, one edited: refused as an old tab', isOldTab(await put('fct_quarry_sales', minted)));
     await seed('fct_quarry_sales', Array.from({ length: 16 }, (_, i) => sale(i + 1)));
-    assert('Delete N Rows: 16 sales down to 3', ok(await put('fct_quarry_sales', Array.from({ length: 3 }, (_, i) => sale(i + 1)))));
+    assert('an old tab\'s Delete N Rows, 16 sales down to 3: refused as an old tab, all 16 kept',
+      isOldTab(await put('fct_quarry_sales', Array.from({ length: 3 }, (_, i) => sale(i + 1)))) && (await stored('fct_quarry_sales')).length === 16);
     await seed('fct_conschedule_job2', { v: 1, header: {}, rows: [blankTask(1), blankTask(2)] });
     assert('a template applied over a schedule of two empty rows',
       ok(await put('fct_conschedule_job2', { v: 1, header: {}, rows: [task(31), task(32), task(33)] }, null, await onVersion('fct_conschedule_job2'))));
@@ -330,7 +343,7 @@ async function cleanUp() {
     const formRows = Array.from({ length: 9 }, (_, i) => ({ id: `qss-${i}-row`, tons: 3 }));
     await seed('fct_quarry_sales', [...Array.from({ length: 5 }, (_, i) => sale(i + 1)), ...formRows]);
     const salesWipe = await put('fct_quarry_sales', [sale(100)]);
-    assert('a sales tab that read nothing, the form rows the majority: refused', isWipe(salesWipe), JSON.stringify(salesWipe));
+    assert('a sales tab that read nothing, the form rows the majority: refused (as an old tab, before the wipe guard)', isOldTab(salesWipe), JSON.stringify(salesWipe));
 
     console.log('\n[a deliberate replace goes through with ?force=1 or a base that matches]');
     await seed('fct_crm_people', people(12));

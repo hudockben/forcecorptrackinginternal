@@ -103,7 +103,10 @@ async function call(handler, method, query, { user, body, mathis, rev } = {}) {
   const res = fakeRes();
   const headers = {};
   if (user) headers.authorization = 'Bearer ' + user.token;
-  if (rev !== undefined) headers['x-fct-page-rev'] = String(rev);
+  // A page sends its build (the Quarry page's is 1 since 7B-2, Mathis's
+  // invoke.js PAGE_REV); rev: null sends none, as a page from before 7B-2.
+  const sent = rev === undefined ? (mathis ? INVOKE.PAGE_REV : 1) : rev;
+  if (sent !== null) headers['x-fct-page-rev'] = String(sent);
   try {
     const req = { method, query, body: body === undefined ? {} : body, headers };
     if (mathis) req[MATHIS_CALL] = true;
@@ -212,9 +215,9 @@ async function group(name, fn) {
 // ── The floors (no database) ────────────────────────────────────────────
 function testFloors() {
   const floors = PR.MIN_QUARRY_REV;
-  assert('page-rev.js has the Quarry page floors, none listed yet (7B-1 is dormant; 7B-2 lists Sales Tracking)',
-    floors && typeof floors === 'object' && Object.keys(floors).length === 0 && typeof PR.minQuarryRevFor === 'function'
-    && PR.minQuarryRevFor(SK) === 0, JSON.stringify(floors));
+  assert('page-rev.js has the Quarry page floors: Sales Tracking takes build 1 on (7B-2), nothing else listed',
+    floors && typeof floors === 'object' && JSON.stringify(floors) === JSON.stringify({ [SK]: 1 }) && typeof PR.minQuarryRevFor === 'function'
+    && PR.minQuarryRevFor(SK) === 1 && PR.minQuarryRevFor('fct_quarry_daily') === 0, JSON.stringify(floors));
   const rev = Number(INVOKE.PAGE_REV);
   const all = [PR.MIN_PAGE_REV, PR.MIN_LIST_REV].concat(Object.values(floors || {}));
   assert('Mathis\'s page build is at or above every floor, the Quarry page\'s included, so a later raise never shuts it out',
@@ -596,9 +599,10 @@ async function testWholeSaves() {
   }
   assert('a whole save from a page of build 1 on (none sends one): 409 "saved one line at a time", a delete and ?force=1 alike, nothing written',
     outs.every(x => x === 'ok') && (await ver()) === v0, outs.join(' | '));
-  const r = await put(U.L2, [line('w-1'), line('w-2', { tons: 5 }), line('w-3')]);
-  assert('today\'s Quarry page (no build) saves the whole list as before (7B-1 changes nothing for it)',
-    r.statusCode === 200 && lineOf(await blob(), 'w-2').tons === 5 && lineOf(await blob(), 'w-3'), show(r));
+  const r = await put(U.L2, [line('w-1'), line('w-2', { tons: 5 }), line('w-3')], { rev: null });
+  assert('a Quarry page from before 7B-2 (no build) is refused: 409 Reload with the out-of-date words, nothing written',
+    r.statusCode === 409 && r.body.error === 'Reload' && r.body.detail === PR.RELOAD.detail && (await ver()) === v0
+    && lineOf(await blob(), 'w-2').tons === 22 && !lineOf(await blob(), 'w-3'), show(r));
   const p = await patch(U.ADMIN, { x: 1 });
   assert('a partial update: refused', p.statusCode === 400, show(p));
 }
@@ -619,6 +623,24 @@ async function testSubmitDuringOp() {
   const v = await blob();
   assert('a scale-house sale injected between an op\'s read and its write: both land (the op goes round a fresh read)',
     fired && r.statusCode === 200 && lineOf(v, 's-1').tons === 33 && lineOf(v, 'qss-903-row'), show(r) + JSON.stringify(v));
+
+  // F1: a page op that lands after the sale's blob write and before its
+  // mirror statements moves the blob on, so the version-guarded full sync
+  // does nothing. No page saves the whole list since 7B-2 to fill the gap
+  // later, so the sale's own row is mirrored on its own.
+  let between = null;
+  IS.hooks._afterBlob = async info => {
+    if (between || info.key !== SK || info.via !== E.VIA.inject) return;
+    between = await post(U.L2, { op: 'set', id: 's-1', fields: { tons: 34 } });
+  };
+  try { await quiet(() => SUB._test.injectSalesRow(sqlTag, CO, saleSub(904))); }
+  finally { IS.hooks._afterBlob = null; }
+  const v2 = await blob();
+  const m = await mirror('qss-904-row');
+  assert('a page op between a scale-house sale\'s blob write and its mirror: the sale is in the mirror anyway, as stored (F1)',
+    between && between.statusCode === 200 && lineOf(v2, 'qss-904-row') && lineOf(v2, 's-1').tons === 34
+      && m && num(m.tons) === 12 && m.customer_name === 'Sample Customer B' && num((await mirror('s-1')).tons) === 34,
+    show(between) + JSON.stringify(m) + JSON.stringify(await mirrorIds()));
 }
 
 // ── What a reader is sent ───────────────────────────────────────────────
@@ -635,8 +657,11 @@ async function testReaders() {
   const fn = requireFn(QUARRY_PAGE, 'normalizeSalesRow', 'quarry.html');
   // eslint-disable-next-line no-new-func
   const normalizeSalesRow = new Function(`${fn}; return normalizeSalesRow;`)();
-  const n = normalizeSalesRow(e);
-  assert('today\'s Quarry page reads it as before: its normalizeSalesRow drops _l and keeps the id', !('_l' in n) && n.id === 'rd-1' && n.tons === 2, JSON.stringify(n));
+  const n = normalizeSalesRow(e, { fromServer: true });
+  const made = normalizeSalesRow({ tons: 1 });
+  const bare = normalizeSalesRow({ tons: 1 }, { fromServer: true });
+  assert('the Quarry page reads it: normalizeSalesRow keeps a read line\'s _l and id, mints an id only for a line made on the page',
+    n._l === e._l && n.id === 'rd-1' && n.tons === 2 && made.id && !('_l' in made) && bare.id === '', JSON.stringify([n, made, bare]));
 }
 
 (async () => {
