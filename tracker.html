@@ -4643,50 +4643,322 @@ function _walAdoptPerUser() {
         if (old[id] && (!wal[id] || (old[id]._ts || 0) > (wal[id]._ts || 0))) { wal[id] = old[id]; taken++; }
       });
     });
-    // Dropped only once they are kept under the company's name.
-    if (taken) localStorage.setItem(_WAL_KEY, JSON.stringify(wal));
+    // Dropped only once they are kept under the company's name. Written as
+    // every write of the log is (_walWrite), so another window's are kept.
+    if (taken && !_walWrite(wal)) return;
     keys.forEach(k => localStorage.removeItem(k));
   } catch { /* storage full or blocked: tried again at the next replay */ }
 }
 
+// Every open window of the page writes this one log. Each keeps a copy of it
+// (_walCache) and the log's text as it last read or wrote it (_walSeen). A
+// write reads the log again first and, if another window wrote since, merges
+// the two (_walMerge). Each window used to write its own copy back whole: a
+// failed save one window kept was wiped by the next save in the other, and
+// never sent once its window closed. Another window's writes reach this
+// window's copy as they are made (_walSync), so its resend sees them.
 let _walCache = null;
+let _walSeen = null;
+let _walTabHeld = null;   // this window's lock while it holds one (_walHoldTab)
+// Writes this window removed (sent, refused, dropped), each by its id and _ts:
+// a window that had not yet heard of the removal can write one back.
+const _walGone = new Map();
+// This window (this load of the page): the writes it keeps carry it (_tab),
+// so another window's resend leaves them to it (_walMaySend). Not kept for
+// the tab through a reload: a tab copied with its session would share it,
+// and the two would each take the other's sent writes for their own.
+const _WAL_TAB = Date.now().toString(36) + '.' + Math.random().toString(36).slice(2, 10);
+// The load before this one in this tab (a reload): its writes are this
+// window's to send, once that load has let go of them (a tab copied from
+// this one carries the same name while the first is still open).
+const _WAL_TAB_BEFORE = (() => {
+  try {
+    const before = sessionStorage.getItem('fct_dr_wal_tab');
+    sessionStorage.setItem('fct_dr_wal_tab', _WAL_TAB);
+    return before;
+  } catch { return null; }
+})();
+// Another window's write is left to it this long at least: past the moment
+// its lock is known (_walHoldTab).
+const _WAL_THEIRS_MS = 15 * 1000;
+// Other windows' writes, as this window's last resend left them, each by its
+// id and _ts: one it sent and saw fail (_walTried) is owed here too, so the
+// leave question asks of it, as the unsaved count does; one the server
+// refused this login (_walRefused: a 403, its access to the division taken
+// away since the page opened) stays in the log for a window that may send it,
+// and is not sent from here again.
+const _walTried = new Map();
+const _walRefused = new Map();
+// This tab's load before still open (its lock held, as this window's last
+// resend found it): this window is a copy of that tab (opened from it, or
+// duplicated), and that tab's writes are its own to send and to warn of.
+let _walBeforeOpen = false;
+// This page's load has sent what the log held (_walStartPeriodicSync follows
+// it): below level 3, another window's write with job money in it is left
+// from then on (_walMaySend).
+let _walLoadDone = false;
+function _walParse(text) {
+  if (text == null) return {};
+  try { const v = JSON.parse(text); return v && typeof v === 'object' && !Array.isArray(v) ? v : {}; } catch { return {}; }
+}
+/**
+ * This window's copy of the log (mine) merged into the log as stored now
+ * (nowText), measured against the log as this window last saw it (seenText):
+ *  - a write this window kept itself (_tab) stays while it holds it, unless
+ *    a newer one is stored under its id (the later _ts): another window that
+ *    wrote the log without having heard of it wiped it. Kept in the same
+ *    millisecond as another window's, the one of the window named later in
+ *    order stays, in every window: each kept its own, and the two wrote the
+ *    log back and forth without end;
+ *  - another write this window changed stays, unless another window has
+ *    since kept a newer one under its id;
+ *  - a write this window removed goes, unless another window has since kept
+ *    it again, changed; and a removed one written back as it was, not yet
+ *    its own window's (_walGone), goes again;
+ *  - the rest is as stored now: what another window kept, changed or
+ *    removed stands.
+ */
+function _walMerge(seenText, mine, nowText) {
+  const seen = _walParse(seenText), out = _walParse(nowText);
+  const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const ts = e => (e && e._ts) || 0;
+  const own = e => Boolean(e) && e._tab === _WAL_TAB;
+  Object.keys(mine).forEach(id => {
+    if (own(mine[id])) {
+      const o = out[id];
+      if (o === undefined || ts(mine[id]) > ts(o)
+          || (ts(mine[id]) === ts(o) && (!o || !o._tab || o._tab === _WAL_TAB || String(_WAL_TAB) > String(o._tab)))) out[id] = mine[id];
+      return;
+    }
+    if (seen[id] !== undefined && same(seen[id], mine[id])) return;
+    if (out[id] === undefined || same(out[id], seen[id]) || ts(mine[id]) >= ts(out[id])) out[id] = mine[id];
+  });
+  Object.keys(seen).forEach(id => {
+    if (mine[id] === undefined && out[id] !== undefined && same(out[id], seen[id])) delete out[id];
+  });
+  Object.keys(out).forEach(id => {
+    const e = out[id];
+    if (mine[id] === undefined && _walGone.has(id) && ts(e) <= _walGone.get(id)
+        && !(e && e._tab && e._tab !== _WAL_TAB)) delete out[id];
+  });
+  return out;
+}
 function _walRead() {
   if (_walCache !== null) return _walCache;
-  try { _walCache = JSON.parse(localStorage.getItem(_WAL_KEY)) || {}; } catch { _walCache = {}; }
+  let text = null;
+  try { text = localStorage.getItem(_WAL_KEY); } catch {}
+  _walSeen = text;
+  _walCache = _walParse(text);
+  _walHoldTab();
   return _walCache;
 }
+/** Writes the log: false when it could not be stored. */
 function _walWrite(wal) {
+  let now = _walSeen;
+  try { now = localStorage.getItem(_WAL_KEY); } catch {}
+  // Another window wrote since: its writes kept, with this window's changes.
+  if (now !== _walSeen) wal = _walMerge(_walSeen, wal, now);
   _walCache = wal;
-  try { localStorage.setItem(_WAL_KEY, JSON.stringify(wal)); } catch (e) {
-    if (_fctSetMakingRoom(_WAL_KEY, JSON.stringify(wal))) return;
+  _walHoldTab();
+  const text = JSON.stringify(wal);
+  try { localStorage.setItem(_WAL_KEY, text); } catch (e) {
+    if (_fctSetMakingRoom(_WAL_KEY, text)) { _walSeen = text; return true; }
+    // Not stored: the log stays as just read, and this window's changes wait
+    // in its copy for the next write.
+    _walSeen = now;
     console.warn('[WAL] localStorage write failed:', e.message);
     _drShowSave('error', 'Local backup failed — save may not survive a crash');
+    return false;
   }
+  _walSeen = text;
+  return true;
 }
+/** Another window wrote the log: this window's copy takes it up (what that
+ *  window kept, changed or removed), with its own changes not yet stored.
+ *  `text`: the log as that write left it, where it follows the log as this
+ *  window last saw it; else the log as stored now. */
+function _walSync(text) {
+  if (_walCache === null) return;
+  let now = text;
+  if (typeof now !== 'string') {
+    try { now = localStorage.getItem(_WAL_KEY); } catch { return; }
+  }
+  if (now === _walSeen) return;
+  const was = _walCache;
+  _walCache = _walMerge(_walSeen, _walCache, now);
+  _walSeen = now;
+  _walHoldTab();
+  _walRecheckLeft(was, _walCache);
+  // Written by a window that had not heard of this one's last writes: one
+  // this window still owes wiped, or one it removed put back. Written again.
+  const stored = _walParse(now), wal = _walCache;
+  const ownDiffers = id => wal[id] && wal[id]._tab === _WAL_TAB && JSON.stringify(wal[id]) !== JSON.stringify(stored[id]);
+  if (Object.keys(wal).some(ownDiffers) || Object.keys(stored).some(id => wal[id] === undefined)) _walWrite(wal);
+}
+/** Another window's write that stood in the log a while (`was`, this
+ *  window's copy before) has left it (`wal`): sent, or refused as deleted.
+ *  Its row's job is read again (_drPoGoneRecheck): while it stood, this
+ *  window's reads kept the row as it was (a write owed), and one deleted
+ *  elsewhere meanwhile stayed on the page once no read named the deletion. */
+function _walRecheckLeft(was, wal) {
+  if (typeof _drPoGoneKept === 'undefined' || typeof _drPoGoneRecheck !== 'function') return;
+  const now = Date.now();
+  let any = false;
+  Object.keys(was).forEach(id => {
+    const e = was[id];
+    if (wal[id] !== undefined || !e || e._tab === _WAL_TAB || e.rowId == null || now - (e._ts || 0) <= _WAL_THEIRS_MS) return;
+    _drPoGoneKept.add(String(e.rowId));
+    any = true;
+  });
+  if (any) setTimeout(() => { Promise.resolve(_drPoGoneRecheck()).catch(() => {}); }, 0);
+}
+// Each write of another window in turn, as it left the log: a window that
+// catches up late (in the background) still sees a write that came and went.
+if (typeof window !== 'undefined' && window && typeof window.addEventListener === 'function') {
+  window.addEventListener('storage', e => {
+    if (e && e.key != null && e.key !== _WAL_KEY) return;
+    if (e && e.key === _WAL_KEY && e.oldValue === _walSeen && typeof e.newValue === 'string') _walSync(e.newValue);
+    else _walSync();
+  });
+}
+/** Keeps a write: its _ts is returned, for _walRemove. */
 function _walAdd(id, entry) {
   const wal = _walRead();
-  wal[id] = { ...entry, _ts: Date.now() };
+  const ts = Date.now();
+  wal[id] = { ...entry, _ts: ts, _tab: _WAL_TAB };
   _walWrite(wal);
+  return ts;
 }
-function _walRemove(id) {
+/** Removes a write. `onlyTs`: only the one kept then (its _ts), the one just
+ *  sent: a newer save of the entry, kept while it was out (in this window or
+ *  another), stays, and is sent. It was removed with it, and lost once its
+ *  window closed. */
+function _walRemove(id, onlyTs) {
   const wal = _walRead();
+  if (onlyTs !== undefined && wal[id] && (wal[id]._ts || 0) !== onlyTs) return;
+  if (wal[id]) {
+    _walGone.delete(id);
+    _walGone.set(id, wal[id]._ts || 0);
+    if (_walGone.size > 1000) _walGone.delete(_walGone.keys().next().value);
+  }
   delete wal[id];
   _walWrite(wal);
 }
 function _walClear() {
   _walCache = {};
+  _walSeen = null;
   try { localStorage.removeItem(_WAL_KEY); } catch {}
+}
+
+/** The browser's locks (navigator.locks), where it has them: how one window
+ *  of the page knows another is open, and claims a write before sending it.
+ *  Shared between the windows at once, as the stored log is not quite. */
+function _walLocks() {
+  const locks = typeof navigator !== 'undefined' && navigator ? navigator.locks : null;
+  return locks && typeof locks.request === 'function' && typeof locks.query === 'function' ? locks : null;
+}
+// While the log holds writes this window kept, the window holds a lock named
+// for it, so another window knows it is open and leaves them to it.
+function _walHoldTab() {
+  const locks = _walLocks();
+  if (!locks || _walCache === null) return;
+  const wal = _walCache;
+  const mine = Object.keys(wal).some(id => wal[id] && wal[id]._tab === _WAL_TAB);
+  if (mine && !_walTabHeld) {
+    const held = _walTabHeld = { done: null };
+    Promise.resolve()
+      .then(() => locks.request(_WAL_KEY + '#tab:' + _WAL_TAB, () => new Promise(done => {
+        if (_walTabHeld === held) held.done = done; else done();
+      })))
+      .catch(() => { if (_walTabHeld === held) _walTabHeld = null; });
+  } else if (!mine && _walTabHeld) {
+    const held = _walTabHeld;
+    _walTabHeld = null;
+    if (held.done) held.done();
+  }
+}
+/**
+ * Whether this window's resend sends a write of the log now. Another window's
+ * write is left to that window while it is fresh (_WAL_THEIRS_MS) or while
+ * that window is open (it holds its lock): two windows sent it twice, and a
+ * write left by a window since closed is taken over after; one this tab's
+ * load before kept (a reload) at once, once that load has let go. Any
+ * other write (this window's own, one whose window has closed, one an older
+ * build of the page kept) is claimed first, so two windows that both have it
+ * never both send it: the claim goes in `claims`, for _walReplay to let go.
+ * With no locks in the browser, which windows are open is not known: another
+ * window's write is sent only as the page loads, as before. Sent at each
+ * resend, it was written back by its window, still open and unable to send
+ * it, and sent again and again, each time over any later change of the row.
+ * Below level 3, another window's write with job money in it is left once
+ * the page has loaded, as before: sent from here it goes without that money
+ * (_drOut), and the change made to it is not saved.
+ */
+/** A write another window of the page kept (its _tab): not this window's,
+ *  nor this tab's load before. */
+function _walTheirs(entry) {
+  return Boolean(entry && entry._tab) && entry._tab !== _WAL_TAB && entry._tab !== _WAL_TAB_BEFORE;
+}
+/** Whether a write of the log is owed by this window, for the leave
+ *  question: its own, or this tab's load before's, unless that load is still
+ *  open (this window a copy of it); another window's, once this window sent
+ *  it and saw it fail (_walTried), as the unsaved count has it. */
+function _walOwedHere(id, entry) {
+  if (!entry) return false;
+  if (_walTheirs(entry)) return _walTried.get(id) === (entry._ts || 0);
+  return !(_walBeforeOpen && entry._tab && entry._tab === _WAL_TAB_BEFORE);
+}
+/** Whether this window sends `entry`'s row without job money it carries:
+ *  below level 3 a row goes without it (_drOut), and the server keeps what
+ *  it has, or prices a new row from the lists. */
+function _walMoneyLeftOut(entry) {
+  const row = entry && entry.row;
+  if (!row || typeof row !== 'object' || row.costFree || typeof _drOut !== 'function') return false;
+  const out = _drOut(row);
+  return out !== row && Object.keys(row).some(k => !(k in out) && row[k] != null && row[k] !== false && String(row[k]).trim() !== '');
+}
+async function _walMaySend(id, entry, now, claims) {
+  const tab = entry._tab;
+  const theirs = _walTheirs(entry);
+  const before = Boolean(tab) && tab === _WAL_TAB_BEFORE;
+  if (_walLoadDone && tab !== _WAL_TAB && _walMoneyLeftOut(entry)) return false;
+  const locks = _walLocks();
+  if (!locks) return !theirs || !_walLoadDone;
+  // Kept "later" than now (the clock set back since): not fresh for ever.
+  if (theirs && Math.abs(now - (entry._ts || 0)) < _WAL_THEIRS_MS) return false;
+  try {
+    if (theirs || before) {
+      const q = await locks.query();
+      const name = _WAL_KEY + '#tab:' + tab;
+      const open = [].concat(q.held || [], q.pending || []).some(l => l && l.name === name);
+      if (before) _walBeforeOpen = open;
+      if (open) return false;
+    }
+    return await new Promise(resolve => {
+      locks.request(_WAL_KEY + '#took:' + id + ':' + (entry._ts || 0), { ifAvailable: true }, lock => {
+        if (!lock) { resolve(false); return undefined; }
+        return new Promise(done => { claims.push({ id, ts: entry._ts || 0, done }); resolve(true); });
+      }).catch(() => resolve(true));
+    });
+  } catch { return true; }
 }
 
 let _walReplaying = false;
 async function _walReplay() {
   if (_walReplaying) return;
   _walReplaying = true;
+  const claims = [];
+  const left = new Set();   // writes left to another window, this resend
   try {
+    // As stored now: what another window sent and took away.
+    _walSync();
     _walAdoptLegacy();
     _walAdoptPerUser();
     const ids = Object.keys(_walRead());
     if (!ids.length) return;
+    // Each write as this resend found it (its _ts): a newer save of the
+    // entry, kept since by another window, is that window's.
+    const found = new Map(ids.map(id => [id, (_walRead()[id] || {})._ts || 0]));
     const now = Date.now();
     // gone: rows deleted elsewhere since the change was kept (a 409, or a
     // POST the server skipped as deleted): not saved, and not counted as
@@ -4699,6 +4971,12 @@ async function _walReplay() {
     const goneRows = new Set(), okRows = new Set();
     for (const id of ids) {
       const entry = _walRead()[id];
+      // Another window's, refused this login before; left to it; or claimed
+      // by another window first.
+      if (entry && _walRefused.get(id) === (entry._ts || 0)) { left.add(id); continue; }
+      if (entry && !(await _walMaySend(id, entry, now, claims))) { left.add(id); continue; }
+      // Sent or changed by another window meanwhile: not this one's to send now.
+      if (entry && JSON.stringify(_walRead()[id]) !== JSON.stringify(entry)) continue;
       // A write of a row deleted since is not replayed: it would put the row back.
       if (entry && entry.rowId != null && (_deletedRowIds.has(String(entry.rowId)) || goneRows.has(String(entry.rowId)))) { _walRemove(id); continue; }
       if (!entry || (now - (entry._ts || 0)) > _WAL_MAX_AGE_MS) {
@@ -4764,10 +5042,17 @@ async function _walReplay() {
         if (r.status === 409) { _drDropRowLocally(entry.rowId); rowGone(); }
         else if (r.ok) {
           if (await skipped()) { _drDropRowLocally(entry.rowId); rowGone(); }
-          else { _walRemove(id); _drSaveOk(); replayed++; okRows.add(entry.rowId != null ? String(entry.rowId) : 'wal:' + id); }
+          else { _walRemove(id, entry._ts || 0); _drSaveOk(); replayed++; okRows.add(entry.rowId != null ? String(entry.rowId) : 'wal:' + id); }
+        }
+        else if (r.status === 403 && (_walTheirs(entry) || !entry._tab)) {
+          // Refused this login: another window's write (or an older build's)
+          // stays for a window that may send it. Removed, it was lost.
+          _walRefused.set(id, entry._ts || 0);
+          left.add(id);
+          _drSaveFail('Rejected by server');
         }
         else if (r.status >= 400 && r.status < 500) {
-          _walRemove(id); _drSaveFail('Rejected by server'); refused++;
+          _walRemove(id, entry._ts || 0); _drSaveFail('Rejected by server'); refused++;
           await _drSayRefused(r, entry.rowId, entry.projectId, entry.method === 'POST');
         }
         else { _drSaveFail('Replay failed'); }
@@ -4778,7 +5063,14 @@ async function _walReplay() {
     }
     if (replayed) console.log(`[WAL] replayed ${replayed} pending write(s)`);
     if (expired) console.log(`[WAL] discarded ${expired} expired entry/ies`);
-    const remaining = Object.keys(_walRead()).length;
+    // Not counted: a write left to the window that kept it (its own save
+    // light says so), nor one another window kept since this resend began.
+    const walNow = _walRead();
+    const tried = id => !left.has(id) && found.get(id) === ((walNow[id] && walNow[id]._ts) || 0);
+    const remaining = Object.keys(walNow).filter(id => tried(id) || (!left.has(id) && !_walTheirs(walNow[id]))).length;
+    // Other windows' writes this resend tried: owed here as well now.
+    _walTried.clear();
+    Object.keys(walNow).forEach(id => { if (tried(id) && _walTheirs(walNow[id])) _walTried.set(id, walNow[id]._ts || 0); });
     const recovered = okRows.size;
     // Rows deleted by someone else meanwhile: said plainly, never counted as
     // recovered ("Recovered 2 row(s)" counted them, and the change made on
@@ -4803,11 +5095,22 @@ async function _walReplay() {
     }
   } finally {
     _walReplaying = false;
+    // A claim on a write still in the log as claimed (not sent: no answer, or
+    // a server error) is let go at once, so this window's next resend sends
+    // it: held on, the write waited up to 30 s more. One on a write sent is
+    // let go a little after, once the other windows have the log as this one
+    // left it (a lock reaches them before the log does).
+    if (claims.length) {
+      const wal = _walRead(), later = [];
+      claims.forEach(c => { const e = wal[c.id]; if (e && (e._ts || 0) === c.ts) c.done(); else later.push(c.done); });
+      if (later.length) setTimeout(() => later.forEach(done => done()), 5000);
+    }
   }
 }
 
 let _walSyncTimer = null;
 function _walStartPeriodicSync() {
+  _walLoadDone = true;
   if (_walSyncTimer) return;
   _walSyncTimer = setInterval(() => {
     const wal = _walRead();
@@ -4820,7 +5123,10 @@ function _walStartPeriodicSync() {
 
 window.addEventListener('beforeunload', (e) => {
   const wal = _walRead();
-  const pending = Object.keys(wal).length + Object.keys(_drSavePending).length + _drDeletesOwed.size;
+  // Another window's kept saves are not this window's to warn of: that
+  // window holds them, and the log keeps them on the device either way.
+  // One this window tried to send itself is (_walOwedHere).
+  const pending = Object.keys(wal).filter(id => _walOwedHere(id, wal[id])).length + Object.keys(_drSavePending).length + _drDeletesOwed.size;
   if (pending > 0) {
     e.preventDefault();
     e.returnValue = '';
@@ -6494,7 +6800,9 @@ function _drPutNow(rowId, row) {
   const poJob = _drPoJobOf(rowId);
   // As this page sends a row (_drOut).
   const sent = _drOut(row);
-  _walAdd(walId, { method: 'PUT', rowId, row: sent, projectId: row._projectId || null, ...(poJob ? { poJob } : {}) });
+  // Kept at walTs: a later save of the row, kept while this one is out, is
+  // not removed when this one is answered (_walRemove).
+  const walTs = _walAdd(walId, { method: 'PUT', rowId, row: sent, projectId: row._projectId || null, ...(poJob ? { poJob } : {}) });
   _drSaveStart();
   _drTrackWrite(rowId, _fetchRetry(`${API_BASE}/daily-rows?division=${DIVISION}&id=${encodeURIComponent(rowId)}`, {
     method: 'PUT',
@@ -6506,7 +6814,7 @@ function _drPutNow(rowId, row) {
     if (!r.ok) {
       console.warn('[daily-rows] PUT failed:', r.status);
       if (r.status === 401) _showSaveError(true);
-      if (r.status >= 400 && r.status < 500) _walRemove(walId);
+      if (r.status >= 400 && r.status < 500) _walRemove(walId, walTs);
       // 409 = the row was deleted by a payroll un-approve and may not be
       // re-created from this tab. Retrying can never succeed, so drop it from
       // memory instead and let the table redraw without it.
@@ -6525,7 +6833,7 @@ function _drPutNow(rowId, row) {
       _drSaveFail('Update failed');
       return _drSayRefused(r, rowId, row._projectId || null, false);
     } else {
-      _walRemove(walId);
+      _walRemove(walId, walTs);
       _drSaveOk();
       _drAdoptPO(r);   // the orders this row is a delivery on
       _drTakeKeptCodes(r, rowId, row._projectId || null);
