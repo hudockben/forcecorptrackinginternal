@@ -69,6 +69,17 @@
  *           dropped, a later read's row not written over, a side answer's
  *           deleted rows taken off, a refused pick set in its picker (the
  *           page suite's [33]-[39])
+ *   [13] R  SFX-10, the Running Inventory cards and the Totals follow typing
+ *           (failing on 32d2e24b): the cards and the Totals cells built by
+ *           _invSummaryHTML and _invTotalsCells, their boxes given ids, the
+ *           rows drawn kept (_invDrawnIds); _invSummaryRefresh rewrites those
+ *           three boxes alone (the Totals added up newest first, as the
+ *           draw does), on the Infill Inventory tab at level 3 and admin
+ *           only, and draws and sends nothing; it is called by the
+ *           input listener, the change listener (a pick but the job's), and
+ *           in the block by _invOpCells and _invOpDraw's held-back branch,
+ *           one line each; Paving and the Kiewit pages carry none of it (the
+ *           browser suite is test-inventory-cards-browser.js)
  *
  * No database, no browser. Run: node scripts/test-inventory-ops-identity.js
  */
@@ -384,6 +395,53 @@ console.log('\n[12] R the Trucking tab\'s G5b reviews\' fixes, made the same way
     /j\.deleted\.length && typeof _trOpRows === 'function'\) _trOpRows\(\[\], j\.deleted\);/.test(inBlock('_invOpSend')));
   ok('browsers F1: a refused pick of what the summary is worked out from is set in its picker as well as drawn (_invOpShow with force)',
     /if \(summary && !force\) return false;/.test(inBlock('_invOpShow')) && /return !summary;/.test(inBlock('_invOpShow')));
+}
+
+console.log('\n[13] R the Running Inventory cards and the Totals follow typing, in place (SFX-10)');
+{
+  const draw = bodyOf('T', 'renderInventoryTab');
+  const refresh = bodyOf('T', '_invSummaryRefresh');
+  const cards = bodyOf('T', '_invSummaryHTML'), cells = bodyOf('T', '_invTotalsCells');
+  ok('T: the cards built by _invSummaryHTML (every entry, by rubber type) and the Totals cells by _invTotalsCells, outside the block',
+    /inventoryEntries\.forEach\(e => \{/.test(cards) && /const rt = \(e\.rubber_type \|\| ''\)\.trim\(\) \|\| '\(unspecified\)';/.test(cards)
+    && /let totHours = 0, totEE = 0, totBags = 0, totLbs = 0, totEquipH = 0, totEquip = 0, totMat = 0, totJob = 0;/.test(cells)
+    && !inBlock('_invSummaryHTML') && !inBlock('_invTotalsCells') && !inBlock('_invSummaryRefresh'), `${short(cards || null)} ${short(cells || null)}`);
+  ok('  renderInventoryTab draws them in boxes with ids (inv-summary, inv-totals, inv-breakdown) and keeps the rows it draws (_invDrawnIds)',
+    /const summaryHTML = _invSummaryHTML\(\);/.test(draw) && /<div id="inv-summary" style="display:flex;flex-wrap:wrap;gap:0\.75rem">\$\{summaryHTML\}<\/div>/.test(draw)
+    && /<tr id="inv-totals" style="background:#0d1a0d;position:sticky;top:0;z-index:4">\s*\$\{_invTotalsCells\(entries\)\}\s*<\/tr>/.test(draw)
+    && /<div id="inv-breakdown" style="overflow-x:auto">\$\{_invBreakdownHTML\(_invYear\)\}<\/div>/.test(draw)
+    && /_invDrawnIds = new Set\(entries\.map\(e => String\(e\.id\)\)\);/.test(draw) && draw.indexOf('_invDrawnIds = ') < draw.indexOf('_invTotalsCells(entries)'), short(draw || null));
+  ok('_invSummaryRefresh: on the Infill Inventory tab only, and not below level 3 (the load\'s and the minute\'s read\'s rule) — a guard',
+    /if \(typeof activeTab === 'undefined' \|\| activeTab !== 'inventory'\) return;/.test(refresh)
+    && /if \(typeof perm !== 'undefined' && perm && perm\.canSeeJobCost === false\) return;/.test(refresh), short(refresh || null));
+  const writesTo = (refresh.match(/(\w+)\.innerHTML = /g) || []).map(x => x.split('.')[0]);
+  ok('  it rewrites the three boxes alone: the cards from every entry, the Totals from the rows drawn (newest first, the draw\'s order), the Breakdown only when open',
+    JSON.stringify(writesTo) === '["cards","tot","bd"]' && /getElementById\('inv-summary'\)/.test(refresh) && /getElementById\('inv-totals'\)/.test(refresh)
+    && /getElementById\('inv-breakdown'\)/.test(refresh) && /cards\.innerHTML = _invSummaryHTML\(\);/.test(refresh)
+    && /_invTotalsCells\(inventoryEntries\.filter\(e => e && _invDrawnIds\.has\(String\(e\.id\)\)\)\.reverse\(\)\)/.test(refresh)
+    && /const entries = \[\.\.\.applyINVFilters\(\)\]\.reverse\(\);/.test(draw)
+    && /if \(bd && _invBreakdownOpen\) bd\.innerHTML = _invBreakdownHTML\(_invYear\);/.test(refresh), writesTo);
+  ok('  and draws and sends nothing (no renderInventoryTab, no _drawKeepingScroll, no request, no save, no op)',
+    Boolean(refresh) && !/renderInventoryTab|_drawKeepingScroll|fetch\(|api\w*\(|save\w*\(|_invOp\w*\(|_syncINV|drP\w*\(|drDelete/.test(refresh), short(refresh || null));
+  const input = listener('T', INPUT_AT), change = listener('T', CHANGE_AT);
+  const call = "if (typeof _invSummaryRefresh === 'function') _invSummaryRefresh();";
+  ok('the input listener refreshes after the row\'s own cells, before the op is handed the field',
+    input.split(call).length === 2 && input.indexOf(call) > input.indexOf("if (jobEl) jobEl.textContent = '$' + fmt(jobCost);")
+    && input.indexOf(call) < input.indexOf('_invOpSet('), short(input || null));
+  const pickCall = "if (field !== 'project_id' && typeof _invSummaryRefresh === 'function') _invSummaryRefresh();";
+  ok('the change listener refreshes for a pick but the job\'s (a job pick draws the tab), after the fill-ins, before the op branch',
+    change.split(pickCall).length === 2 && change.indexOf(pickCall) > change.indexOf("if (field === 'equipment') {")
+    && change.indexOf(pickCall) < change.indexOf("if (typeof _invOpOn === 'function' && _invOpOn()) {"), short(change || null));
+  const cellsFn = inBlock('_invOpCells'), drawFn = inBlock('_invOpDraw');
+  ok('in the block, one line each: the end of _invOpCells (an answer or a put back moving a money cell) and _invOpDraw\'s held-back branch (a draw waiting for the cursor)',
+    (B.match(/_invSummaryRefresh/g) || []).length === 4
+    && cellsFn.endsWith("set('inv-lbs-', lbs ? fmt(lbs, 0) : '—');\n  " + call + '\n}')
+    && drawFn.includes('if (_invOpEditing()) { _invOpUndrawn = true; ' + call + ' return; }')
+    && drawFn.includes("_invOpUndrawn = false;\n  if (typeof _drawKeepingScroll === 'function') _drawKeepingScroll('inventory-root', renderInventoryTab); else renderInventoryTab();"),
+    `${short(cellsFn || null)} ${short(drawFn || null)}`);
+  PAGES.slice(1).forEach(p => ok(`${p.name} (${p.file}): none of it (its renderInventoryTab, with no tab, left as it was)`,
+    !/_invSummaryRefresh|_invSummaryHTML|_invTotalsCells|_invDrawnIds|id="inv-summary"|id="inv-totals"|id="inv-breakdown"/.test(src[p.name])
+    && Boolean(bodyOf(p.name, 'renderInventoryTab'))));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

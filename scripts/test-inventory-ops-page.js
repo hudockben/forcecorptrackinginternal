@@ -159,6 +159,11 @@
  *          replay of a POST of the row
  *  50  R  gap IG6: a refused rubber type pick, the cursor in the tab: the
  *          tab drawn once it leaves, the picker drawn or not
+ * SFX-10 (the cards and the Totals follow typing; R: failing on 32d2e24b):
+ *  51  R  the tab's listeners (a keystroke, a pick but the job's), a put back
+ *          moving a money cell (_invOpCells) and a draw held for the cursor
+ *          (_invOpDraw) call _invSummaryRefresh (a counted stand-in here), and
+ *          none of them draws the tab; a job pick draws as before
  * The block's place (T only), FCT_PAGE_REV '11' on all four pages and Kiewit
  * Mansio built are scripts/test-inventory-ops-identity.js; two real windows,
  * the Purchase Orders tab after its refresh and the tab below level 3 are
@@ -2248,6 +2253,58 @@ process.on('beforeExit', () => {
         ok(`  ${drawn}: the tab drawn again once the cursor left (the summary worked out from SBR)`, A.calls.invDrawn > d0, [d0, A.calls.invDrawn]);
       } finally { A.stand(null); }
     }
+  });
+
+  await section('[51] the cards and the Totals follow in place (SFX-10): the tab\'s listeners, an answer\'s or a refusal\'s money cells (_invOpCells) and a draw held for the cursor (_invOpDraw) call _invSummaryRefresh; none draws the tab', async () => {
+    const A = await open('l3');
+    // A counted stand-in for the page's _invSummaryRefresh (the browser suite, test-inventory-cards-browser.js, runs the real one).
+    A.run('var __sums = 0; function _invSummaryRefresh() { __sums++; }');
+    const sums = () => A.run('__sums');
+    const d0 = A.calls.invDrawn;
+    await A.type('n1', 'hours', '10', { each: 30 });
+    ok('typed "10" in an entry\'s hours: refreshed at each keystroke (the input listener), no draw', sums() === 2 && A.calls.invDrawn === d0, [sums(), A.calls.invDrawn, d0]);
+    A.leave(); await A.settle(); await wait(100);
+    let s0 = sums();
+    A.pick('n2', 'rubber_type', 'EPDM');
+    ok('a rubber type pick: refreshed once at once (the change listener), no draw', sums() === s0 + 1 && A.calls.invDrawn === d0, [sums() - s0, A.calls.invDrawn]);
+    await A.settle(); await wait(100);
+    s0 = sums();
+    A.pick('n2', 'project_id', 'job-b');
+    ok('a job pick: drawn (keeping its sideways scroll) instead, not refreshed', sums() === s0 && A.calls.invDrawn === d0 + 1, [sums() - s0, A.calls.invDrawn - d0]);
+    await A.settle(); await wait(100);
+    await setLevel('l3', 'level2');
+    try {
+      s0 = sums();
+      const d1 = A.calls.invDrawn;
+      await A.type('n1', 'rate', '50');
+      await wait(1000); await A.settle(); await wait(100);
+      const x = A.box('n1', 'rate');
+      ok('(a rate change refused with the cursor still in its box: the box back at 20)', Boolean(x) && A.document.activeElement === x && x.value === '20'
+        && A.answers.some(y => y.method === 'POST' && y.status === 403), x && x.value);
+      ok('  refreshed after the put back (_invOpPutBack → _invOpCells), so the Totals go back with the box; no draw',
+        sums() >= s0 + 2 && A.calls.invDrawn === d1, [sums() - s0, A.calls.invDrawn - d1]);
+      A.leave(); await A.settle(); await wait(100);
+    } finally { await setLevel('l3', 'level3'); }
+    // A refused rubber type pick, the cursor in the tab: _invOpDraw held back for the cursor refreshes instead.
+    refuseOps(A);
+    try {
+      const go = A.hold(isOp('set'), { before: true });
+      A.pick('n1', 'rubber_type', 'EPDM');
+      const y = A.box('n1', 'rubber_type');
+      y.options = ['SBR', 'EPDM'].map(v => ({ value: v }));
+      A.document.activeElement = y;
+      await came(go, '(the pick out, held before the server)');
+      A.run('_invOpUndrawn = false');
+      s0 = sums();
+      const d2 = A.calls.invDrawn;
+      go(); await A.settle(); await wait(100);
+      ok('a refused rubber type pick, the cursor in the tab: refreshed at once (_invOpDraw held back), not drawn', sums() > s0 && A.calls.invDrawn === d2
+        && A.run('_invOpUndrawn') === true && (A.entry('n1') || {}).rubber_type === 'SBR', [sums() - s0, A.calls.invDrawn - d2, A.entry('n1')]);
+      A.leave(); await A.settle(); await wait(700);
+      ok('  drawn once the cursor leaves, as before', A.calls.invDrawn > d2, A.calls.invDrawn - d2);
+    } finally { A.stand(null); }
+    // Nothing of it sends anything: the refresh is the page's own.
+    ok('no page code missing from the sandbox', !A.missing().length, A.missing());
   });
 
   finished = true;
