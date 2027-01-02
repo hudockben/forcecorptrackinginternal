@@ -503,9 +503,10 @@ async function makeOne(page, title) {
 }
 
 // ── The sections ────────────────────────────────────────────────────────────
+// 'ondemand' (m39): the panel keeps a read it did not ask to see closed under the answer.
 const PANEL_RENDERS = [
-  ['query', 'library', 'open', 'preview', 'action', 'multi', 'browse', 'plans', 'compare'],
-  ['query', 'library', 'open', 'preview', 'browse', 'plans', 'compare'],
+  ['query', 'library', 'open', 'preview', 'ondemand', 'action', 'multi', 'browse', 'plans', 'compare'],
+  ['query', 'library', 'open', 'preview', 'ondemand', 'browse', 'plans', 'compare'],
 ];
 async function claims() {
   // Static: the page's version, the tests that pin it, and the panel's claims as at the start.

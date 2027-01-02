@@ -95,7 +95,29 @@ const deps = {
 
 const str = v => (v == null ? '' : String(v)).trim();
 
-/** Each allowed division's listed jobs, read once per query. */
+/**
+ * A division's job list as read for this question (R1): where the caller's
+ * context carries a memo (c.memo, a Map made for one request by the Mathis
+ * handler and never kept past it), the list is read from the database once
+ * per question and division, and each read after gets its own copy. Nothing
+ * Mathis does inside one question writes a job (a change tool only makes a
+ * card; a confirm is another request), so the copy is what a fresh read
+ * would return. A read that fails is not kept: the next one tries again.
+ */
+function readJobList(c, d, div) {
+  const memo = c && c.memo instanceof Map ? c.memo : null;
+  if (!memo) return Promise.resolve().then(() => div.read(c.sql, c.companyCode));
+  const key = `jobList|${c.companyCode}|${d}`;
+  let held = memo.get(key);
+  if (!held) {
+    held = Promise.resolve().then(() => div.read(c.sql, c.companyCode));
+    memo.set(key, held);
+    held.catch(() => { if (memo.get(key) === held) memo.delete(key); });
+  }
+  return held.then(list => (list == null ? list : structuredClone(list)));
+}
+
+/** Each allowed division's listed jobs, read once per query (and once per question, R1). */
 async function readJobLists(c, divisions) {
   const out = new Map();
   const unreadable = [];
@@ -103,7 +125,7 @@ async function readJobLists(c, divisions) {
     const div = deps.jobDivision(d);
     if (!div) return;
     try {
-      const list = (await div.read(c.sql, c.companyCode)) || [];
+      const list = (await readJobList(c, d, div)) || [];
       out.set(d, list.filter(p => p && typeof p === 'object' && p.id != null));
     } catch (err) {
       console.error(`[mathis-data] job list ${d} failed:`, err.message);
@@ -428,11 +450,15 @@ const jobs = {
     // Financials' job-close figures each need a read of their own, made only
     // when one of them is asked for.
     const asked = f => !Array.isArray(scope.fields) || scope.fields.includes(f);
-    for (const d of scope.divisions) {
+    // Each division's reads (R2): every division's are made at the same time
+    // (as buildExecutiveTiers builds its divisions), each division's in the
+    // same order as before. The rows, `unreadable` and `unreadFigures` are
+    // then put together in division order, whichever read ended first.
+    const readDivision = async d => {
       const projects = lists.get(d);
-      if (!projects) continue;
+      if (!projects) return null;
       const tier = scope.tiers.get(d);
-      let fin = null;
+      const got = { d, projects, tier, fin: null, failed: false, missing: [], close: { settings: null, ot: null, manHours: null } };
       // The financials are built only where a figure past the contract could
       // be given: the sales level reads none, and level 1 and 2 read only the
       // contract, which is on the job itself.
@@ -446,11 +472,11 @@ const jobs = {
         try {
           const csComplete = await deps.readCsComplete(c.sql, c.companyCode, CS_PREFIX.get(d) || null,
             projects.map(p => String(p.id)));
-          fin = await deps.buildFinancials(c.sql, c.companyCode, d, projects, null, { csComplete });
+          got.fin = await deps.buildFinancials(c.sql, c.companyCode, d, projects, null, { csComplete });
         } catch (err) {
           console.error(`[mathis-data] financials ${d} failed:`, err.message);
-          unreadable.push(d);
-          continue;
+          got.failed = true;
+          return got;
         }
       }
       // Financials' job-close figures, each its own read. One that fails
@@ -458,25 +484,38 @@ const jobs = {
       // named in `unreadFigures` — never a bonus worked from the defaults, or
       // no overtime, in its place. The jobs themselves are all here, so it
       // is not `unreadable`, which says rows are missing.
-      const close = { settings: null, ot: null, manHours: null };
+      const close = got.close;
       if (money && projects.length) {
         const ids = projects.map(p => String(p.id));
         const name = divisionLabel(d);
         const reads = [];
+        const slots = [];
         if (asked('bonus_amount')) {
+          const at = slots.push(null) - 1;
           reads.push(deps.readFinSettings(c, d).then(v => { close.settings = v; },
-            err => { console.error(`[mathis-data] bonus percentages ${d} failed:`, err.message); unreadFigures.push(`${name}'s bonus percentages`); }));
+            err => { console.error(`[mathis-data] bonus percentages ${d} failed:`, err.message); slots[at] = `${name}'s bonus percentages`; }));
         }
         if (asked('ot_hours')) {
+          const at = slots.push(null) - 1;
           reads.push(deps.readOvertime(c, d).then(v => { close.ot = v; },
-            err => { console.error(`[mathis-data] overtime ${d} failed:`, err.message); unreadFigures.push(`${name}'s overtime from payroll`); }));
+            err => { console.error(`[mathis-data] overtime ${d} failed:`, err.message); slots[at] = `${name}'s overtime from payroll`; }));
         }
         if (asked('man_hours')) {
+          const at = slots.push(null) - 1;
           reads.push(deps.readManHours(c, d, ids).then(v => { close.manHours = v; },
-            err => { console.error(`[mathis-data] man hours ${d} failed:`, err.message); unreadFigures.push(`${name}'s man hours`); }));
+            err => { console.error(`[mathis-data] man hours ${d} failed:`, err.message); slots[at] = `${name}'s man hours`; }));
         }
         await Promise.all(reads);
+        got.missing = slots.filter(Boolean);
       }
+      return got;
+    };
+    const read = await Promise.all(scope.divisions.map(readDivision));
+    for (const got of read) {
+      if (!got) continue;
+      const { d, projects, tier, fin, close } = got;
+      if (got.failed) { unreadable.push(d); continue; }
+      unreadFigures.push(...got.missing);
       const div = deps.jobDivision(d);
       const fins = fin ? jobFin.rowsFor(div, projects, fin, false) : null;
       projects.forEach((p, i) => {
@@ -1306,22 +1345,28 @@ const archivedJobs = {
     const unreadable = [];
     const names = [];
     const wantEntries = !scope.fields || scope.fields.includes('entries') || scope.fields.includes('cost');
-    for (const d of scope.divisions) {
+    // Every division's reads at the same time (R2); put together in division
+    // order, as before.
+    const read = await Promise.all(scope.divisions.map(async d => {
       let list;
       try { list = await deps.readArchived(c, d); }
       catch (err) {
         console.error(`[mathis-data] archived jobs ${d} failed:`, err.message);
-        unreadable.push(d);
-        continue;
+        return { d, failed: true };
       }
-      let entries = null;
+      let entries = null, entriesFailed = false;
       if (wantEntries && list.length) {
         try { entries = await deps.readArchivedEntries(c, d, list.map(p => String(p.id))); }
         catch (err) {
           console.error(`[mathis-data] archived jobs' entries ${d} failed:`, err.message);
-          unreadable.push(`${divisionLabel(d)}'s archived jobs' daily entries`);
+          entriesFailed = true;
         }
       }
+      return { d, list, entries, entriesFailed };
+    }));
+    for (const { d, failed, list, entries, entriesFailed } of read) {
+      if (failed) { unreadable.push(d); continue; }
+      if (entriesFailed) unreadable.push(`${divisionLabel(d)}'s archived jobs' daily entries`);
       for (const p of list) {
         const e = entries ? (entries.get(String(p.id)) || { entries: 0, cost: null }) : null;
         const job = report.projName(p);

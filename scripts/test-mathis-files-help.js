@@ -335,7 +335,7 @@ const lineOf = (authz, o) => (typeof askApi.filesLine === 'function' ? askApi.fi
   ok('files attached earlier and none now: "can still be filed (name them as earlier)"', /Files attached earlier in this conversation can still be filed \(name them as earlier\)\./.test(earlier), earlier);
   ok('  …not when a file is on this question', !/earlier in this conversation/.test((lineOf(A({ turf: 'level2' }), { hadFiles: true, attached: 1 }) || []).join('\n')));
   // docs8 F1: make words where no file can be made, by widget and login.
-  const MK_OLD = 'This copy of the Mathis page is from before Mathis could make files here, so it cannot make one. Reloading the page lets them ask for a PDF, Excel, Word or CSV file. Until then you can write the text in your answer, and a table drawn under your answer can be copied as CSV.';
+  const MK_OLD = 'This copy of the Mathis page is from before Mathis could make files here, so it cannot make one. Reloading the page lets them ask for a PDF, Excel, Word or CSV file. Until then you can write the text in your answer, and a table drawn under your answer (when they ask to see the rows) can be copied as CSV.';
   const MK_PANEL = 'Files are made in the Mathis console (the Mathis page), where the file comes as a card to preview, download or save. Here you can write the text in your answer.';
   const MK_NOLIB = 'This login has no Mathis library, so you cannot make a file (a PDF, Excel, Word or CSV file) here. You can write the text in your answer.';
   const mk = lineOf(A({ turf: 'level2' }), { makeHelp: true }) || [];

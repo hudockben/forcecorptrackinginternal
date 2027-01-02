@@ -645,7 +645,20 @@ async function call(body, { token = tokenFor(), sqlOpts = {}, sse = false, scrip
   try { await handler(req, res); }
   finally { scriptedTurns = null; modelError = null; }
   if (sse) res.frames = parseSSE(res.raw);
+  // T1: a read the user did not ask to see is kept on request (`onDemand`),
+  // not drawn (`digests`). The checks below read what the answer was built
+  // from, so they see both (seen); `drawn` keeps what was drawn, for the
+  // checks of the split itself.
+  if (res.body && Array.isArray(res.body.digests)) {
+    res.body.drawn = res.body.digests.slice();
+    res.body.digests = seen(res.body);
+    res.body.digest = res.body.digest || res.body.digests[0] || null;
+  }
   return res;
+}
+/** What an answer was built from: the drawn digests and those kept on request. */
+function seen(body) {
+  return (body && Array.isArray(body.digests) ? body.digests : []).concat(body && Array.isArray(body.onDemand) ? body.onDemand : []);
 }
 
 // Runs fn with the clock stopped at `iso`: Date.now(), new Date() and Date()
@@ -893,18 +906,22 @@ console.log('\n══════════ the prompt ═══════�
   // The widget says what it can draw. Without renders, query_data and the
   // library tools are not offered at all (RENDER_CAPS), and the free-text
   // scan below would pass over the very tools whose inputs matter most.
-  const res = await call({ message: 'profit on the last 5', division: 'paving', renders: ['query', 'library'] });
+  // 'ondemand': the current widget keeps a read it did not ask to see (m39).
+  const res = await call({ message: 'profit on the last 5', division: 'paving', renders: ['query', 'library', 'ondemand'] });
   const body = sent[sent.length - 1];
   assert('the model is called twice — once to ask for figures, once to answer',
     sent.length === 2, String(sent.length));
-  assert('  and the tool it called produced the digest the client is shown',
+  assert('  and the tool it called produced the digest the client is given',
     Array.isArray(res.body.digests) && res.body.digests.length === 1
       && res.body.digests[0].division === 'paving',
     JSON.stringify(res.body.digests && res.body.digests.map(d => d.division)));
+  assert('  kept under the answer on request, not drawn: the question did not ask to see rows (T1)',
+    res.body.drawn.length === 0 && Array.isArray(res.body.onDemand) && res.body.onDemand.length === 1 && res.body.digest === res.body.onDemand[0],
+    JSON.stringify({ drawn: res.body.drawn.length, onDemand: (res.body.onDemand || []).length }));
   assert('  with a progress step the user could see while it ran',
     Array.isArray(res.body.steps) && /Paving/.test(res.body.steps.join(' ')),
     JSON.stringify(res.body.steps));
-  assert('  on the model this was costed for', body.model === 'claude-opus-5', body.model);
+  assert('  on the model this was costed for', body.model === 'claude-opus-5-5', body.model);
   assert('  with adaptive thinking, which stays on at every effort',
     body.thinking && body.thinking.type === 'adaptive'
       && sent[0].thinking && sent[0].thinking.type === 'adaptive',
@@ -4994,7 +5011,8 @@ console.log('\n══════════ two divisions, one answer ══�
   assert('both divisions come back as digests', res.body.digests.length === 2,
     JSON.stringify(res.body.digests.map(d => d.division)));
   assert('  one of each', res.body.digests.map(d => d.division).sort().join(',') === 'paving,quarry');
-  assert('  and the user saw a step for each', res.body.steps.length === 2, JSON.stringify(res.body.steps));
+  // W1: the status step said once the reads are done is not a read's step.
+  assert('  and the user saw a step for each', res.body.steps.filter(x => x !== 'Working it out').length === 2, JSON.stringify(res.body.steps));
   assert('  with the first digest still under its old name for an older client',
     res.body.digest && res.body.digest.division === res.body.digests[0].division);
 }
@@ -5002,7 +5020,8 @@ console.log('\n══════════ two divisions, one answer ══�
 // ── 12f. The event stream ──────────────────────────────────────────────────
 console.log('\n══════════ streaming ══════════');
 {
-  const res = await call({ message: 'profit?', division: 'paving' }, { sse: true });
+  // 'ondemand': the current widget keeps a read it did not ask to see (m39).
+  const res = await call({ message: 'profit?', division: 'paving', renders: ['ondemand'] }, { sse: true });
   assert('the stream is announced as one', res.statusCode === 200
     && /text\/event-stream/.test(res.headers['Content-Type'] || ''), JSON.stringify(res.headers));
   assert('  and asks proxies not to buffer it',
@@ -5011,10 +5030,11 @@ console.log('\n══════════ streaming ════════
   assert('  the response is closed when it ends', res.ended === true);
 
   const kinds = res.frames.map(f => f.event);
-  assert('a step arrives before the figures it produced',
-    kinds.indexOf('step') >= 0 && kinds.indexOf('step') < kinds.indexOf('figures'),
+  // T1: a read the user did not ask to see goes as 'ondemand', never 'figures'.
+  assert('a step arrives before the read it produced (kept on request: an ondemand frame, no figures frame)',
+    kinds.indexOf('step') >= 0 && kinds.indexOf('step') < kinds.indexOf('ondemand') && !kinds.includes('figures'),
     kinds.join(','));
-  assert('  the figures arrive before done', kinds.indexOf('figures') < kinds.indexOf('done'));
+  assert('  the read arrives before done', kinds.indexOf('ondemand') < kinds.indexOf('done'));
   assert('  done is last and arrives once',
     kinds[kinds.length - 1] === 'done' && kinds.filter(k => k === 'done').length === 1, kinds.join(','));
 
@@ -5023,11 +5043,19 @@ console.log('\n══════════ streaming ════════
     res.frames.filter(f => f.event === 'text').length >= 2 && text.length > 0,
     `${res.frames.filter(f => f.event === 'text').length} text frames`);
 
-  const figures = res.frames.find(f => f.event === 'figures');
-  assert('  the figures frame carries a real digest',
+  const figures = res.frames.find(f => f.event === 'ondemand');
+  assert('  the ondemand frame carries a real digest',
     figures && figures.data.division === 'paving' && Array.isArray(figures.data.rows));
   assert('  with the model guidance stripped, as in the JSON path',
     figures && figures.data.limits === undefined);
+  // A widget that claims no 'ondemand' (every copy open from before m39):
+  // the same read as a figures frame, drawn as it always was (RS1).
+  const oldRes = await call({ message: 'profit?', division: 'paving' }, { sse: true });
+  const oldKinds = oldRes.frames.map(f => f.event);
+  const oldFig = oldRes.frames.find(f => f.event === 'figures');
+  assert('  a widget that claims no ondemand gets the same read as a figures frame, before done, as before',
+    oldFig && oldFig.data.division === 'paving' && Array.isArray(oldFig.data.rows) && oldFig.data.limits === undefined
+      && !oldKinds.includes('ondemand') && oldKinds.indexOf('figures') < oldKinds.indexOf('done'), oldKinds.join(','));
 
   const done = res.frames[res.frames.length - 1].data;
   assert('  and done carries what the client needs to continue',

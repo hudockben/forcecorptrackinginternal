@@ -136,7 +136,13 @@ const MAX_LIMIT = digests.MAX_JOB_ROWS;
 // is offered those tools, and only it may confirm or undo their cards.
 // 'make': a made document's card (C, api/lib/doc-make.js): only a console
 // that claims it is offered make_document (none does until F1).
-const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi', 'browse', 'plans', 'compare', 'places', 'make', 'po-file'];
+// 'ondemand' (m39): the widget keeps a read the user did not ask to see
+// closed under the answer ("Show the data"). Only such a widget is sent one
+// as `ondemand` (presentFor); every copy open from before it is sent it as
+// `figures`, drawn as it always was, so its notes (a part that could not be
+// read, a division not included, a total that is a floor, a figure not shown
+// at this level) and its "show the figures I used" stay until it reloads.
+const RENDER_CAPS = ['query', 'library', 'open', 'action', 'files', 'preview', 'multi', 'browse', 'plans', 'compare', 'places', 'make', 'po-file', 'ondemand'];
 const RENDER_FOR_TOOL = {
   query_data: 'query', search_library: 'library', read_library_document: 'library',
   // A job file's text comes back as a 'library' read digest (mathis-vault.js),
@@ -168,30 +174,44 @@ RENDER_FOR_TOOL.propose_save_document = 'make';
 RENDER_FOR_TOOL.propose_tag_people = 'tags';
 RENDER_FOR_TOOL.propose_untag = 'tags';
 RENDER_CAPS.push('tags');
-// How many claims are read from a request's `renders` (the console sends nine).
+// How many claims are read from a request's `renders` (the console sends
+// fifteen, the floating window ten or eight; one spare).
 const MAX_RENDERS = 16;
 
-/* What a read is FOR: answering, or only finding something out.
+/* What a read is FOR, and whether the user is shown its rows.
  *
  * Every read with figures used to be drawn under the reply, so a question
  * like "which jobs are projected to finish over budget" came back with every
  * job the model looked through on the way — all of them, a summary by group,
  * and then the answer. The owner's words: "users will only want to see the
- * info they ask for". So the three tools that return figures take `show`:
+ * info they ask for", and on 2026-12-31: "i dont want the dataset to show
+ * everytime mathis works through it unless its requested". So the tools that
+ * return figures take `show`:
  *
- *   'answer' (the default)  the read IS the answer: drawn under the reply.
+ *   'answer' (the default)  what the answer is built from. NOT drawn: the
+ *                           words carry the figures asked for, and the rows
+ *                           go to the browser as `ondemand`
+ *                           (./mathis-stream.js), which a widget that claims
+ *                           it keeps closed under the reply ("Show the
+ *                           data"). A copy that does not claim it (open from
+ *                           before m39) is sent them as figures, drawn as
+ *                           before.
+ *   'table'                 the user asked to SEE rows (a list, a table, the
+ *                           rows, a breakdown, every one of something, "show
+ *                           me the data"): drawn under the reply as before.
  *   'check'                 read only to find something (a job's exact name,
  *                           which records exist): the model gets it as
- *                           always, and the browser gets it as a `lookup`
- *                           (./mathis-stream.js), which no widget draws.
+ *                           always, and the browser gets it as a `lookup`,
+ *                           which no widget draws.
  *
- * A job search that matched nothing is always a lookup whatever was asked
- * (zeroMatchJobs): it holds no answer, only the names to ask again with.
- * The default is 'answer' so that a model that never says either keeps every
- * table it had. A claim about the screen, never a permission: what a read may
- * reach is the same either way. */
-const SHOW_TOOLS = ['query_data', 'get_division_figures', 'get_job_history', browse.BROWSE_TOOL, browse.FIND_TOOL];
-const SHOW_VALUES = ['answer', 'check'];
+ * Files and sources the user asked to open are drawn whatever `show` says
+ * (presentFor): a documents query, a folder's listing or a find by name, the
+ * library's sources, a job file read, the plan tools. A job search that
+ * matched nothing is always a lookup whatever was asked (zeroMatchJobs): it
+ * holds no answer, only the names to ask again with. A claim about the
+ * screen, never a permission: what a read may reach is the same either way. */
+const SHOW_TOOLS = ['query_data', 'get_division_figures', 'get_job_history', 'get_my_records', browse.BROWSE_TOOL, browse.FIND_TOOL];
+const SHOW_VALUES = ['answer', 'table', 'check'];
 /* withFile: query_data for a widget that claims 'preview' also takes "file":
  * the user asked to see these files themselves. showFor treats it as
  * "answer" (it is drawn); api/ai/mathis.js marks its figures present: 'file'. */
@@ -199,7 +219,7 @@ const SHOW_FILE_TEXT = ' "file": the user asked to see these files themselves; l
 const showProperty = withFile => ({
   type: 'string',
   enum: withFile ? SHOW_VALUES.concat(['file']) : SHOW_VALUES.slice(),
-  description: '"answer" (the default): this result is the answer, drawn under your reply as a table. "check": you are only finding something out (a job\'s exact name, which records exist); the user is not shown it. State no figure from a "check" read: answer with an "answer" read.'
+  description: '"answer" (the default): what your answer is built from; it is not drawn, so your words carry the figures asked for, and the user can open the rows under your reply. "table": the user asked to see rows (a list, a table, the rows, a breakdown, every one of something, "show me the data"); drawn under your reply as a table. "check": you are only finding something out (a job\'s exact name, which records exist); the user is not shown it. State no figure from a "check" read: answer from an "answer" or "table" read.'
     + (withFile ? SHOW_FILE_TEXT : ''),
 });
 
@@ -231,6 +251,41 @@ function showFor(name, input, digest) {
   if (!SHOW_TOOLS.includes(name)) return 'answer';
   const v = input && typeof input === 'object' ? input.show : null;
   return typeof v === 'string' && v.trim().toLowerCase() === 'check' ? 'check' : 'answer';
+}
+
+/**
+ * How one tool result reaches the screen (api/ai/mathis.js): 'check' (a
+ * lookup, never drawn), 'file' (the file the user asked to see, shown as the
+ * file: show "file" on a widget that claims 'preview'), 'table' (drawn under
+ * the reply) or 'ondemand' (kept closed under the reply, opened on request).
+ * `opts.previews`: the widget claims 'preview'. `opts.ondemand`: the widget
+ * claims 'ondemand'; a read that would be kept on request is a 'table' for
+ * any other, so a copy open from before the change draws it as it always
+ * did, with its notes, and never drops it without a word.
+ *
+ * Drawn whatever `show` says: a documents query (its file names open), a
+ * folder's listing or a find by name, and every tool that does not take
+ * `show` (the library's sources, a job file read, the plan tools). A show
+ * "file" on a widget that cannot preview is a table: the user asked to see
+ * those files.
+ */
+function presentFor(name, input, digest, opts) {
+  if (showFor(name, input, digest) === 'check') return 'check';
+  if (opts && opts.previews && wantsFile(name, input)) return 'file';
+  if (!SHOW_TOOLS.includes(name)) return 'table';
+  if (name === browse.BROWSE_TOOL || name === browse.FIND_TOOL) return 'table';
+  if (digest && digest.kind === 'query' && digest.dataset === 'documents') return 'table';
+  const v = input && typeof input === 'object' && typeof input.show === 'string' ? input.show.trim().toLowerCase() : '';
+  if (v === 'table' || v === 'file') return 'table';
+  return opts && opts.ondemand === true ? 'ondemand' : 'table';
+}
+
+/* The words of a question that ask to SEE rows, for the log line only (how
+ * often a table was asked for and not drawn, or drawn and not asked for). It
+ * decides nothing: "price list" or "cost breakdown" can be one figure. */
+const ASKS_FOR_ROWS = /\b(list|lists|listing|table|tables|rows?|breakdown|break (it )?down|itemi[sz]e|every|each|all (the|of)|show me (the )?(data|table|rows|list)|spreadsheet)\b/i;
+function asksForRows(message) {
+  return ASKS_FOR_ROWS.test(String(message || '').slice(0, 2000));
 }
 
 /** The known capabilities in a request body's `renders`; anything else is ignored. */
@@ -350,7 +405,7 @@ function queryDataTool(catalog, opts) {
     name: 'query_data',
     description:
       'Filter, group and total the company\'s own records — the tool for any question the division figures do not answer directly: "man-hours per ton by week", "which vendors did we spend most with", "every day this machine ran last month", "who worked on this job and how many hours", "what is booked on this job this week". You name a dataset and the fields; this server reads the rows this user is allowed to see and does the arithmetic. It never runs anything you write. '
-      + 'Filter to exactly what was asked and name only the columns that answer it, with a limit that fits: a read with show "answer" (the default) is drawn for the user as a table, those rows and those columns. A read only to find something out — a job\'s exact name, which records exist — takes show "check" and is not drawn; then make one "answer" read of just what was asked. '
+      + 'Filter to exactly what was asked and name only the columns that answer it, with a limit that fits. A read with show "answer" (the default) is what your answer is built from and is not drawn: your words give the figures asked for. Only when the user asked to see rows (a list, a table, a breakdown, every one of something) take show "table": it is drawn for the user as a table, those rows and those columns. A read only to find something out — a job\'s exact name, which records exist — takes show "check" and is not shown. When a read already holds what was asked, answer from it: never read again only to change what is shown. '
       + 'A job is named exactly as it is on file: a job-name filter (eq, contains, starts_with, in) that matches no job comes back as an error naming the closest job names this user can read — ask again with the one meant, and say in your answer which job you used. '
       + (catalog.some(d => d.key === 'change_orders')
         ? 'A job\'s change orders are change_orders, one row per change order: co_no is its number however it was typed ("CO-010", "#10" and "No. 10" are all co_no 10), so "change order #10 on a job" is job eq that job and co_no eq 10. '
@@ -1099,7 +1154,7 @@ function toolsFor(scope, division, authz, opts) {
         // quarry foreman those divisions exist. The sentence is division-free
         // for the same reason the enum is scoped.
         + '. A division that runs jobs returns per-job financials, its purchase orders, its cost-code catalogue, its equipment roster and hours, its employee roster and, from level 1 up (never at the sales level), who is assigned to each job, and a count of the paperwork on file — file names only, never contents. Pay rates and labor cost come back only for callers whose access level includes them, and worked hours only beside their labor cost (below that, from level 1 up, who worked and their hours are read from the daily entries); the digest says which. Without `job` it reads the most recent handful, which `limit` sizes; with `job` it searches every job in the division by name and number, and only the jobs it finds come back, each with its own purchase orders, machines, crew and files as far as the caller\'s level includes them, and nothing of the rest of the division. '
-        + 'Each result is drawn under your reply unless `show` is "check".',
+        + 'A result is drawn under your reply only with `show` "table" (the user asked to see the rows); otherwise your words carry the figures.',
       input_schema: {
         type: 'object',
         properties: {
@@ -1143,6 +1198,7 @@ function toolsFor(scope, division, authz, opts) {
           enum: areas,
           description: 'Which of the user\'s own queues to read. Only the values listed are available.',
         },
+        show: showProperty(),
       },
       required: ['area'],
     },
@@ -1681,6 +1737,8 @@ module.exports = {
   SHOW_TOOLS,
   SHOW_VALUES,
   showFor,
+  presentFor,
+  asksForRows,
   FILE_SHOW_TOOLS,
   wantsFile,
   zeroMatchJobs,

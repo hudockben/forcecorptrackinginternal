@@ -26,6 +26,15 @@
  *   written before lookups existed handles step, text, figures, error and
  *   done and reads payload.digests, so it ignores a lookup without a word —
  *   which is the point: what it draws is only the answer.
+ *
+ *   A third kind, `ondemand`: a read the answer was built from that the user
+ *   did not ask to see (show 'answer', ./mathis-tools.js presentFor). Its
+ *   own event (SSE) or its own list (JSON `onDemand`, only when there is
+ *   one), never `figures`, `digests` or `digest`: the widget keeps it closed
+ *   under the answer ("Show the data"). It is sent only to a widget that
+ *   claims 'ondemand' in its renders; a page opened before the deploy does
+ *   not, and is sent the same read as `figures`, drawn as it always was with
+ *   its notes, so it needs no reload.
  */
 
 /**
@@ -34,12 +43,19 @@
  * `onText` is called with each text delta as it arrives — that is the whole
  * reason for streaming, so it happens during the loop rather than after it.
  *
- * Returns { text, blocks, toolUses, stopReason }. `blocks` is the assistant
- * message content to append to the conversation verbatim: thinking blocks are
- * carried through with their signatures, because a turn that drops them and
- * then sends a tool result is a turn the API can reject.
+ * Returns { text, blocks, toolUses, stopReason, usage }. `blocks` is the
+ * assistant message content to append to the conversation verbatim: thinking
+ * blocks are carried through with their signatures, because a turn that
+ * drops them and then sends a tool result is a turn the API can reject.
+ *
+ * `usage` is what the call was billed for and how long it took to start, for
+ * the one log line per question (api/ai/mathis.js): counts and times only,
+ * never a word of the question or the answer. `opts.now` is the clock
+ * (the loop's own, so a test can hold it); firstEventAt and firstTextAt are
+ * read from it.
  */
-async function collectTurn(stream, onText) {
+async function collectTurn(stream, onText, opts) {
+  const now = opts && typeof opts.now === 'function' ? opts.now : Date.now;
   const started = new Map();   // index -> the content_block from content_block_start
   const textBy  = new Map();   // index -> accumulated text
   const jsonBy  = new Map();   // index -> accumulated partial_json
@@ -47,9 +63,12 @@ async function collectTurn(stream, onText) {
   const sigBy   = new Map();   // index -> signature
   let stopReason = null;
   let text = '';
+  const usage = newUsage();
 
   for await (const ev of stream) {
     if (!ev || !ev.type) continue;
+    if (usage.firstEventAt == null) usage.firstEventAt = now();
+    readUsageEvent(usage, ev);
 
     if (ev.type === 'content_block_start') {
       started.set(ev.index, ev.content_block || {});
@@ -59,6 +78,7 @@ async function collectTurn(stream, onText) {
     if (ev.type === 'content_block_delta') {
       const d = ev.delta || {};
       if (d.type === 'text_delta' && d.text) {
+        if (usage.firstTextAt == null) usage.firstTextAt = now();
         text += d.text;
         textBy.set(ev.index, (textBy.get(ev.index) || '') + d.text);
         if (onText) onText(d.text);
@@ -114,7 +134,46 @@ async function collectTurn(stream, onText) {
     }
   }
 
-  return { text, blocks, toolUses, stopReason };
+  return { text, blocks, toolUses, stopReason, usage: finishUsage(usage) };
+}
+
+/* ── Usage, for the log line ──────────────────────────────────────────────
+ * message_start carries the input side (and, on a server-side fallback, the
+ * model that ran); every message_delta carries counts that are CUMULATIVE,
+ * so a later number replaces an earlier one (as api/lib/model-call.js
+ * usageTracker reads them). usage.speed says which speed served the call
+ * (fast mode), from either event. A content block of type 'fallback' is the
+ * server's record of a switch to another model. Anything missing or garbled
+ * is null: a log line never guesses. */
+function newUsage() {
+  return { model: null, input: null, output: null, cacheRead: null, cacheWrite: null, speed: null,
+    fallbacks: [], iterations: null, firstEventAt: null, firstTextAt: null };
+}
+const count = v => (Number.isFinite(Number(v)) && v !== null && v !== '' && typeof v !== 'boolean' ? Number(v) : null);
+function keepCounts(u, raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+  const pairs = [['input', 'input_tokens'], ['output', 'output_tokens'],
+    ['cacheRead', 'cache_read_input_tokens'], ['cacheWrite', 'cache_creation_input_tokens']];
+  for (const [k, f] of pairs) { const n = count(raw[f]); if (n != null) u[k] = n; }
+  if (typeof raw.speed === 'string' && raw.speed) u.speed = raw.speed.slice(0, 20);
+  if (Array.isArray(raw.iterations)) u.iterations = raw.iterations.length;
+}
+function readUsageEvent(u, ev) {
+  try {
+    if (ev.type === 'message_start' && ev.message && typeof ev.message === 'object') {
+      if (typeof ev.message.model === 'string') u.model = ev.message.model.slice(0, 60);
+      keepCounts(u, ev.message.usage);
+    } else if (ev.type === 'message_delta') {
+      keepCounts(u, ev.usage);
+    } else if (ev.type === 'content_block_start' && ev.content_block && ev.content_block.type === 'fallback') {
+      const b = ev.content_block;
+      const m = x => (x && typeof x.model === 'string' ? x.model.slice(0, 60) : null);
+      u.fallbacks.push({ from: m(b.from), to: m(b.to) });
+    }
+  } catch (_) { /* a usage figure is never worth a lost answer */ }
+}
+function finishUsage(u) {
+  return { ...u, fallbacks: u.fallbacks.slice(0, 4) };
 }
 
 /**
@@ -144,6 +203,7 @@ function sseSink(res) {
     text:    chunk  => send('text', { text: chunk }),
     figures: digest => send('figures', digest),
     lookup:  digest => send('lookup', digest),
+    onDemand: digest => send('ondemand', digest),
     // A change card (api/lib/mathis-actions): built and filtered on the
     // server, drawn by a widget that claimed 'action'. Never sent to one that
     // did not: such a widget is never offered the tools that make one.
@@ -158,7 +218,7 @@ function sseSink(res) {
 
 /** The same pipeline, buffered into one JSON body. */
 function jsonSink(res) {
-  const steps = [], digests = [], lookups = [], proposals = [], made = [];
+  const steps = [], digests = [], lookups = [], onDemand = [], proposals = [], made = [];
   let text = '';
   return {
     sse: false,
@@ -166,6 +226,7 @@ function jsonSink(res) {
     text:    chunk  => { text += chunk; },
     figures: digest => { digests.push(digest); },
     lookup:  digest => { lookups.push(digest); },
+    onDemand: digest => { onDemand.push(digest); },
     proposal: card  => { proposals.push(card); },
     made:    info   => { made.push(info); },
     error:   (msg, status) => res.status(status || 502).json({ error: msg }),
@@ -180,6 +241,10 @@ function jsonSink(res) {
       // Reads made only to find something: not drawn by any widget that
       // knows the difference, and invisible to one that does not.
       lookups,
+      // Reads the answer was built from that the user did not ask to see:
+      // only on a turn that made one, and never in digests or digest, so an
+      // older widget's retry draws nothing for them.
+      ...(onDemand.length ? { onDemand } : {}),
       // Change cards made this turn (the SSE path's `proposal` events), for
       // the widget's JSON retry. Empty on every turn that made none.
       proposals,
@@ -191,4 +256,4 @@ function jsonSink(res) {
   };
 }
 
-module.exports = { collectTurn, sseSink, jsonSink };
+module.exports = { collectTurn, sseSink, jsonSink, newUsage };

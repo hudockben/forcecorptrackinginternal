@@ -594,9 +594,10 @@ function widgetWithoutTags() {
 }
 
 // ── The sections ────────────────────────────────────────────────────────────
+// 'ondemand' (m39): the panel keeps a read it did not ask to see closed under the answer.
 const PANEL_RENDERS = [
-  ['query', 'library', 'open', 'preview', 'action', 'multi', 'browse', 'plans', 'compare'],
-  ['query', 'library', 'open', 'preview', 'browse', 'plans', 'compare'],
+  ['query', 'library', 'open', 'preview', 'ondemand', 'action', 'multi', 'browse', 'plans', 'compare'],
+  ['query', 'library', 'open', 'preview', 'ondemand', 'browse', 'plans', 'compare'],
 ];
 async function claims() {
   const html = fs.readFileSync(path.join(ROOT, 'mathis.html'), 'utf8');
