@@ -115,8 +115,14 @@ const JV = require(path.resolve(__dirname, '../api/lib/job-version.js'));
 const PAGE_REV = require(path.resolve(__dirname, '../api/lib/page-rev.js'));
 const FROM = { referer: 'https://app.example.test/tracker.html', 'user-agent': 'TestBrowser/1.0',
   'x-fct-page-rev': String(Math.max(PAGE_REV.MIN_PAGE_REV, PAGE_REV.MIN_LIST_REV || 0)) };
+// The Quarry page sends no build (7B-1: api/lib/quarry-entries.js refuses a
+// whole save of Sales Tracking from any page that does, as only the one-line
+// Quarry page of 7B-2 will), so a Sales Tracking save goes without it here.
+const NO_BUILD = new Set(['fct_quarry_sales']);
 const run = (handler, method, query, body) => new Promise((resolve, reject) => {
-  const req = { method, query: query || {}, headers: Object.assign({ authorization: 'Bearer t' }, FROM), body: body || {} };
+  const headers = Object.assign({ authorization: 'Bearer t' }, FROM);
+  if (query && NO_BUILD.has(query.key)) delete headers['x-fct-page-rev'];
+  const req = { method, query: query || {}, headers, body: body || {} };
   const res = {
     setHeader() {}, status(c) { this._c = c; return this; },
     json(o) { resolve({ code: this._c || 200, body: o }); return this; },
