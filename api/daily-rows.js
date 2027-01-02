@@ -692,6 +692,55 @@ const carriesNoPrice = row => Boolean(row) && typeof row === 'object' && !Array.
 const keeperRow = (mayPrice, row, body) =>
   dailyMoney.isKeeper(mayPrice, row) || Boolean(body && body.costFree === true) || carriesNoPrice(row);
 
+// ── A save that names the boxes it changed (PUT with `base`) ──────────────
+// How many times a save is weighed again when the row changed between its
+// read and its write (each time against the row as it is then).
+const BASE_TRIES = Symbol('daily-put base tries');
+const BASE_RETRIES = 3;
+/**
+ * A PUT of a stored row that sends `base` (api/lib/daily-row-ops.js
+ * decideBase): `row` is made the row the save writes — the boxes it named
+ * that it may take, the rest as stored — and what it was weighed against is
+ * answered ({ stored, sent, stamp, named }). null for a save without base,
+ * or a row gone since the read above: the save goes on as always. Below
+ * level 3 no money is taken from base (the server prices the row, as for any
+ * save of theirs); the sales level takes no one's hours or machine.
+ */
+async function weighBase(sql, { req, payload, companyCode, division, id, projectId, row, existingDt }) {
+  const sentBase = rowOps.baseOf(req.body);
+  if (!sentBase) return null;
+  const stored = await rowOps.readBaseRow(sql, companyCode, division, id);
+  if (!stored) return null;
+  const { boxes } = sentBase;
+  // A machine's name in base as the row's: by its name now, where the
+  // register renamed it since the page read it.
+  if (boxes.has('equipment')) {
+    const names = boxes.get('equipment');
+    const renamed = await renameRecords(sql, companyCode, division, names.map(v => ({ equipment: v })), 'equipment',
+      projectId != null && projectId !== '' ? String(projectId) : null);
+    if (Array.isArray(renamed) && renamed.length === names.length) {
+      boxes.set('equipment', names.map((v, i) => (typeof v === 'string' && renamed[i] ? renamed[i].equipment : v)));
+    }
+  }
+  // A date sent in another form than year-month-day: the day Postgres reads
+  // from it, as the write stores it, so it compares as that day.
+  const sentDate = row.date == null ? '' : String(row.date).trim();
+  if (sentDate && !/^\d{4}-\d{2}-\d{2}/.test(sentDate)) {
+    const [read] = await sql`SELECT to_char(${sentDate}::date, 'YYYY-MM-DD') AS day`.catch(() => []);
+    if (read && read.day) row.date = read.day;
+  }
+  const keeper = keeperRow(mayPriceBid(payload, division), row, req.body);
+  const sales = isSalesIn(payload, division);
+  const sent = Object.assign({}, row);
+  const decided = rowOps.decideBase({
+    stored, sent, base: boxes, division, keeper,
+    payroll: existingDt.timesheet_entry_id != null,
+    allowed: k => !(keeper && dailyMoney.MONEY_KEYS.includes(k)) && !(sales && DAILY_PEOPLE_KEYS.includes(k)),
+  });
+  Object.assign(row, decided.merged);
+  return { stored, sent, stamp: stored.version, named: decided.named };
+}
+
 // ── A number too large for a daily entry ──────────────────────────────────
 // Answered 400 in the field edit's plain words (rowOps.TOO_LARGE_TEXT), with
 // nothing written, never the database's 500 and its text. Every job page
@@ -1186,6 +1235,50 @@ module.exports = async (req, res) => {
         SELECT timesheet_entry_id, po_num FROM daily_tracking
         WHERE row_id = ${id} AND company_code = ${companyCode} AND division = ${division}
       `;
+      // A save that names the boxes it changed (`base`: api/lib/daily-row-ops.js
+      // decideBase) changes only those of a stored row, where each still holds
+      // what the page read or already holds what is sent, linked boxes
+      // together; the rest of the row stays as stored. Written only if the row
+      // is still as read (its version, `stamp`), else weighed again. Answered
+      // 200 with what was not written (`skipped`) and the row as stored, never
+      // 409 for a box changed meanwhile. No base (every page build in use) or
+      // a row not stored yet: all of this is skipped and the save is as always.
+      const based = existingDt ? await weighBase(sql, { req, payload, companyCode, division, id, projectId, row, existingDt }) : null;
+      const stamp = based ? based.stamp : null;
+      const basedShown = rowOps.shownFor(payload, division);
+      // The save's answer, from the row as stored now: the boxes it named that
+      // do not hold what it sent (`skipped`; on a row payroll approved, also
+      // a box payroll keeps), and the row as its caller sees it, with its
+      // version.
+      const basedAnswer = (now, extra = {}) => res.json(Object.assign({ ok: true }, extra, {
+        skipped: now ? based.named.filter(k => !rowOps.sameAsStored(now, based.sent, k)) : based.named.slice(),
+        row: now ? basedShown(dbRowToFrontend(now)) : null,
+        version: now ? now.version : null,
+      }));
+      // Nothing written where the write expected to change the row: deleted
+      // since (the removed answer where it was, as any save), units held below
+      // level 3 (today's 400), else changed since: weighed again, three times
+      // at most, then answered with the row as stored and nothing written.
+      const basedMissed = async (extra = {}, held = false) => {
+        const now = await rowOps.readBaseRow(sql, companyCode, division, id);
+        if (!now) {
+          const t = (await rowTombstones(sql, companyCode, division, [id])).get(String(id));
+          if (t) {
+            const line = await rowsDelivery(sql, companyCode, division, id, t);
+            await logRowRejects(sql, payload, companyCode, division, [{ id, row: sentRow }], 'daily-put');
+            return removedAnswer(res, t, line);
+          }
+          return basedAnswer(null, extra);
+        }
+        if (held && now.version === stamp) return tooLarge(res);
+        const tries = req[BASE_TRIES] || 0;
+        if (tries < BASE_RETRIES) {
+          req[BASE_TRIES] = tries + 1;
+          req.body = Object.assign({}, req.body, { row: sentCopy(sentRow) });
+          return module.exports(req, res);
+        }
+        return basedAnswer(now, extra);
+      };
       // Who worked and with what (DAILY_PEOPLE_KEYS), where the row sent
       // leaves a key out: kept as stored, whoever sends it. The sales level is
       // sent rows without them (GET above), and its Trucking tab saves a row
@@ -1209,19 +1302,28 @@ module.exports = async (req, res) => {
         // payroll-approved data. A code too long for its column: 400.
         const longCode = longIn(row, PAYROLL_TEXT);
         if (longCode) return tooLong(res, longCode);
+        // A save naming its boxes that changes none of the four: nothing written.
+        if (based && !rowOps.baseDiffers(based.stored, row, rowOps.PAYROLL_FIELDS)) return basedAnswer(based.stored, { partial: true });
         const partial = await sql`
           UPDATE daily_tracking SET
             cost_code  = ${row.cost_code || null},
             sub_code   = ${row.sub_code  || null},
             job_class  = ${row.job_class || null},
             quantity   = ${parseFloatOrZero(row.quantity)},
-            updated_at = NOW()
+            updated_at = CASE WHEN ${stamp}::timestamptz IS NULL THEN NOW()
+                              ELSE GREATEST(clock_timestamp(), updated_at + interval '1 microsecond') END
           WHERE row_id = ${id} AND company_code = ${companyCode}
             AND division = ${division}
             AND timesheet_entry_id IS NOT NULL
+            AND (${stamp}::timestamptz IS NULL OR updated_at = ${stamp}::timestamptz)
+          RETURNING row_id
         `.catch(overflowed);
         if (partial === TOO_LARGE) return tooLarge(res);
         if (partial === TOO_LONG) return tooLong(res, longIn(row, PAYROLL_TEXT));
+        if (based) {
+          if (!(Array.isArray(partial) && partial.length)) return basedMissed({ partial: true });
+          return basedAnswer(await rowOps.readBaseRow(sql, companyCode, division, id), { partial: true });
+        }
         return res.json({ ok: true, partial: true });
       }
 
@@ -1348,6 +1450,13 @@ module.exports = async (req, res) => {
       const { SQL_PICKUP_RE: OP_PICKUP_RE, SQL_TRAVEL_WORD_RE: OP_TRAVEL_RE, SQL_HAUL_RE: OP_HAUL_RE } = operatorRate;
       const NONBLANK = '\\S';
 
+      // A save naming its boxes that changes nothing (every box it named kept,
+      // or already as sent): nothing written, the row's version left as it is.
+      if (based && !rowOps.baseDiffers(based.stored, row) && !(opRate != null && parseFloatOrZero(based.stored.rate) !== opRate)) {
+        const noPrice = keep ? await noPriceOf(sql, companyCode, division, [String(id)]) : undefined;
+        return basedAnswer(based.stored, { ...(codesKept ? { codesKept } : {}), ...(noPrice ? { noPrice } : {}) });
+      }
+
       if (typeof hooks._beforeWrite === 'function') await hooks._beforeWrite({ id: String(id), companyCode, division, existing: existingDt || null });
 
       // The keeper's test of "changed" is made in the write itself, against
@@ -1451,14 +1560,18 @@ module.exports = async (req, res) => {
                 THEN round(EXCLUDED.units_purchased * daily_tracking.unit_cost, 4)
               ELSE daily_tracking.material_cost END,
             quantity        = EXCLUDED.quantity,
-            updated_at      = NOW()
+            updated_at      = CASE WHEN ${stamp}::timestamptz IS NULL THEN NOW()
+                                   ELSE GREATEST(clock_timestamp(), daily_tracking.updated_at + interval '1 microsecond') END
           WHERE daily_tracking.company_code = ${companyCode}
             AND daily_tracking.division     = ${division}
             AND NOT (${heldUnits}::boolean AND daily_tracking.units_purchased IS DISTINCT FROM EXCLUDED.units_purchased)
+            AND (${stamp}::timestamptz IS NULL OR daily_tracking.updated_at = ${stamp}::timestamptz)
           RETURNING daily_tracking.row_id
         `.catch(overflowed);
         if (upserted === TOO_LARGE) return tooLarge(res);
         if (upserted === TOO_LONG) return tooLong(res, longIn(row, ROW_TEXT));
+        // A save naming its boxes, the row changed since it was read: weighed again.
+        if (based && !(Array.isArray(upserted) && upserted.length)) return basedMissed({}, heldUnits);
         // Held units that change the stored row's, as it stands now: nothing
         // was written.
         if (heldUnits && !(Array.isArray(upserted) && upserted.length)) return tooLarge(res);
@@ -1540,10 +1653,12 @@ module.exports = async (req, res) => {
                 THEN round(${units}::numeric(14,4) * unit_cost, 4)
               ELSE material_cost END,
             quantity        = ${parseFloatOrZero(row.quantity)},
-            updated_at      = NOW()
+            updated_at      = CASE WHEN ${stamp}::timestamptz IS NULL THEN NOW()
+                                   ELSE GREATEST(clock_timestamp(), updated_at + interval '1 microsecond') END
           WHERE row_id = ${id} AND company_code = ${companyCode}
             AND division = ${division}
             AND NOT (${heldUnits}::boolean AND units_purchased IS DISTINCT FROM ${units}::numeric(14,4))
+            AND (${stamp}::timestamptz IS NULL OR updated_at = ${stamp}::timestamptz)
           RETURNING row_id
         `.catch(overflowed);
         if (changed === TOO_LARGE) return tooLarge(res);
@@ -1559,6 +1674,8 @@ module.exports = async (req, res) => {
             await logRowRejects(sql, payload, companyCode, division, [{ id, row: sentRow }], 'daily-put');
             return removedAnswer(res, t, line);
           }
+          // A save naming its boxes: deleted since, or changed since (weighed again).
+          if (based) return basedMissed({}, heldUnits);
           // Held units that change the stored row's, as it stands now.
           if (heldUnits) return tooLarge(res);
         }
@@ -1587,6 +1704,10 @@ module.exports = async (req, res) => {
         : undefined;
       // A keeper's row: whether it has a price on file, as this write left it.
       const noPrice = keep ? await noPriceOf(sql, companyCode, division, [String(id)]) : undefined;
+      if (based) {
+        return basedAnswer(await rowOps.readBaseRow(sql, companyCode, division, id),
+          { ...(po ? { po } : {}), ...(codesKept ? { codesKept } : {}), ...(noPrice ? { noPrice } : {}) });
+      }
       return res.json({ ok: true, ...(po ? { po } : {}), ...(codesKept ? { codesKept } : {}), ...(noPrice ? { noPrice } : {}) });
     }
 
