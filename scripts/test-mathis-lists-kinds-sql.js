@@ -47,6 +47,7 @@
 const fs     = require('fs');
 const os     = require('os');
 const path   = require('path');
+const { yieldsToQuarryWords } = require('./lib/quarry-words-aside');
 const Module = require('module');
 const { execFileSync } = require('child_process');
 const { Pool } = require('pg');
@@ -1356,7 +1357,8 @@ async function guard() {
     for (const str of corpus) {
       let a;
       try { a = baseIntent.readIntent(str); } catch (err) { continue; }
-      if (flat(a) !== flat(strip(intent.readIntent(str)))) diff.push(str);
+      const r = strip(intent.readIntent(str));
+      if (flat(a) !== flat(r) && !yieldsToQuarryWords(str, a, r)) diff.push(str);   // 7B-0's quarry words aside
     }
     ok(`the intent reader: ${corpus.size} phrases from the Mathis suites read as before, the families added since aside`, corpus.size > 5000 && !diff.length, diff.slice(0, 5));
     ok('…and the delete kinds before G6 are all still there, G6\'s two added', baseIntent.DELETE_KINDS.every(k => intent.DELETE_KINDS.includes(k))

@@ -40,6 +40,7 @@
 
 const fs     = require('fs');
 const path   = require('path');
+const { yieldsToQuarryWords } = require('./lib/quarry-words-aside');
 const vm     = require('vm');
 const Module = require('module');
 const { execFileSync } = require('child_process');
@@ -1103,7 +1104,7 @@ async function guard() {
       try { a = baseIntent.readIntent(str); } catch (err) { continue; }
       const r = intent.readIntent(str);
       if (flat(a) !== flat(strip(r))) {
-        if (laterReads(r) || onlyGainsJob(a, r)) setAside++;
+        if (laterReads(r) || onlyGainsJob(a, r) || yieldsToQuarryWords(str, a, strip(r))) setAside++;   // 7B-0's quarry words aside too
         else diff.push(str);
       }
     }
