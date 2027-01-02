@@ -293,6 +293,193 @@ function shownFor(payload, division) {
 }
 const belowL3 = (payload, division) => !mayPriceBid(payload, division);
 
+// ── A save that names the boxes it changed (api/daily-rows.js PUT) ─────────
+//
+// A job page sends the whole row on every save, as that window last read it,
+// so a save put back a box another window (or a ticket on the Trucking tab)
+// had changed a moment before. A save that also sends `base` — for each box
+// it changed, the values the page may find stored there: { quantity: ['100'] }
+// — changes only those boxes, and only where the stored value is still one of
+// them, or already is the value sent. A box changed meanwhile keeps what is
+// stored, and the answer lists it in `skipped`. No page sends base yet: a
+// save without it (every page build in use, 5 to 11) writes the whole row,
+// as it always has.
+//
+// Boxes one value is set from, or counted against, go together (BASE_LINKS):
+// a person and their job class, rate and hours; a machine and its price and
+// hours; units, unit cost and material cost; the codes and the quantity
+// counted against them. The rate also goes with the sub code where Travel is
+// picked or cleared (its flat rate), with the field type where a haul is
+// (rate 0), and, in Kiewit's divisions, with whatever makes the row an
+// operator's or not ($75: api/lib/operator-rate.js). Linked boxes the save
+// named are written together or not at all; a linked box it did not name
+// must still hold what the page sent, or the named ones are not written.
+// The date, material, supplier and PO stand alone. The 4-hour minimum and
+// split-day prevailing wage are worked out at each read from what is stored,
+// so nothing stored can disagree with them.
+const operatorRate = require('./operator-rate');
+const BASE_MAX_VALUES = 20;
+const BASE_LINKS = Object.freeze([
+  ['employee', 'job_class'], ['employee', 'rate'], ['employee', 'labor_hours'],
+  ['equipment', 'equip_unit_cost'], ['equipment', 'equip_hours'],
+  ['units_purchased', 'material_cost'], ['unit_cost', 'material_cost'], ['units_purchased', 'unit_cost'],
+  ['cost_code', 'sub_code'], ['sub_code', 'quantity'], ['cost_code', 'quantity'],
+].map(Object.freeze));
+const OPERATOR_LINKS = Object.freeze(['employee', 'equipment', 'labor_hours', 'sub_code', 'cost_code', 'field_type']);
+// Travel as the save's rate rule reads a sub code (dailyMoney.SQL_TRAVEL_RE).
+const isTravelCode = v => String(v == null ? '' : v).trim().toLowerCase() === 'travel';
+
+/**
+ * The boxes a save names in `base`: { boxes: Map(box -> values) }, or null
+ * for a save without one (then nothing here is used). Only the 18 boxes of a
+ * row count; anything else is ignored. A single value is a list of one; a
+ * list holding anything but text, numbers and none is ignored; 20 values a
+ * box at most (the rest are not read).
+ */
+function baseOf(body) {
+  const b = body && body.base;
+  if (!b || typeof b !== 'object' || Array.isArray(b)) return null;
+  const proto = Object.getPrototypeOf(b);
+  if (proto !== Object.prototype && proto !== null) return null;
+  const boxes = new Map();
+  for (const k of PATCH_FIELDS) {
+    if (!Object.prototype.hasOwnProperty.call(b, k)) continue;
+    const list = Array.isArray(b[k]) ? b[k] : [b[k]];
+    if (!list.every(v => v === null || typeof v === 'string' || (typeof v === 'number' && Number.isFinite(v)))) continue;
+    boxes.set(k, list.slice(0, BASE_MAX_VALUES));
+  }
+  return { boxes };
+}
+
+// A box's value as the write stores it, to compare: numbers to the column's
+// 4 places (blank as 0), text as stored (blank as none), a date as its day.
+// A number is rounded as Postgres stores the text the driver sends for it
+// (NUMERIC(14,4): half away from zero), digit by digit: 0.00015 is 0.0002,
+// where a multiply by 10,000 would make it 1.4999… and round it down.
+function baseNum(v) {
+  if (v === '' || v === null || v === undefined) return 0;
+  const f = parseFloat(v);
+  if (!Number.isFinite(f)) return 0;
+  const m = /^(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(Math.abs(f)));
+  if (!m) return 0;
+  let digits = m[1] + (m[2] || '');
+  let point = m[1].length + Number(m[3] || 0);
+  if (point < 0) { digits = '0'.repeat(-point) + digits; point = 0; }
+  const keep = point + 4;
+  let n = BigInt(digits.slice(0, keep).padEnd(keep, '0') || '0');
+  if (digits.length > keep && digits[keep] >= '5') n += 1n;
+  return Math.sign(f) * (Number(n) / 1e4) || 0;
+}
+function baseDay(v) {
+  const s = v == null ? '' : (v instanceof Date ? v.toISOString() : String(v)).trim();
+  return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : s;
+}
+const baseText = v => ((v || null) == null ? '' : String(v));
+function boxValue(k, v) {
+  if (k === 'date') return baseDay(v);
+  if (NUM_FIELDS.includes(k)) return baseNum(v);
+  return baseText(v);
+}
+// As the PUT writes a date: blank is today (api/daily-rows.js dateOrToday).
+const sentDay = v => baseDay((v && String(v).trim()) || new Date().toISOString().slice(0, 10));
+const storedBox = (stored, k) => (k === 'date'
+  ? baseDay(stored.base_day != null ? stored.base_day : stored.date) : boxValue(k, stored[k]));
+const sentBox = (row, k) => (k === 'date' ? sentDay(row.date) : boxValue(k, row[k]));
+
+/** Whether the stored row already holds what `row` sends in box `k`. */
+const sameAsStored = (stored, row, k) => storedBox(stored, k) === sentBox(row, k);
+/** Whether writing `row` would change any box it sends (of `fields`) from the stored row. */
+const baseDiffers = (stored, row, fields = PATCH_FIELDS) =>
+  fields.some(k => row[k] !== undefined && !sameAsStored(stored, row, k));
+
+/**
+ * What a save that names its boxes writes: `merged`, every box of the row
+ * but money the row leaves out (as sent where taken, as stored where not:
+ * a box the row leaves out, or sends from an older copy, keeps what is
+ * stored; money left out is kept by the write itself), and `named`, the
+ * boxes it named that count (on a row payroll approved, also those payroll
+ * keeps, which are never written).
+ *
+ *   stored   the row as stored (readBaseRow)
+ *   sent     the row as sent (a machine renamed), before anything is filled in
+ *   base     baseOf(body).boxes, a machine's names renamed as the row's
+ *   allowed  whether this login's save sets a box at all (below level 3 the
+ *            money is the server's; the sales level sets no one's hours): a
+ *            box it does not is never named and never stands in the way
+ *   payroll  a row payroll approved: only its four codes are written
+ *   keeper   the money is the server's (below level 3, or a row sent so)
+ */
+function decideBase({ stored, sent, base, allowed = () => true, division, payroll = false, keeper = false }) {
+  const boxes = base instanceof Map ? base : new Map();
+  const writes = payroll ? PAYROLL_FIELDS : PATCH_FIELDS;
+  const sends = k => sent[k] !== undefined;
+  const counts = k => Boolean(allowed(k));
+  const same = k => sameAsStored(stored, sent, k);
+  const held = k => boxes.get(k).some(v => boxValue(k, v) === storedBox(stored, k));
+  const named = PATCH_FIELDS.filter(k => boxes.has(k) && counts(k) && sends(k));
+  const namedSet = new Set(named.filter(k => writes.includes(k)));
+
+  // The links, with those that hold only where the save changes what the
+  // rate is set from: Travel, a haul, a Kiewit operator's machine. Whether it
+  // does is read on the row as the save would leave it, the stored row with
+  // the boxes it named: a box sent from an older copy is not written, so it
+  // changes nothing the rate is set from.
+  const asSent = {}, asStored = {};
+  for (const k of PATCH_FIELDS) { asStored[k] = stored[k]; asSent[k] = namedSet.has(k) ? sent[k] : stored[k]; }
+  const edges = BASE_LINKS.slice();
+  if (isTravelCode(asStored.sub_code) !== isTravelCode(asSent.sub_code)) edges.push(['sub_code', 'rate']);
+  if (dailyMoney.isHaul(asStored.field_type) !== dailyMoney.isHaul(asSent.field_type)) edges.push(['field_type', 'rate']);
+  if (operatorRate.appliesTo(division)
+      && (operatorRate.rateFor(asStored, division) != null) !== (operatorRate.rateFor(asSent, division) != null)) {
+    for (const k of OPERATOR_LINKS) edges.push([k, 'rate']);
+  }
+  const next = new Map(PATCH_FIELDS.map(k => [k, new Set()]));
+  for (const [a, b] of edges) { next.get(a).add(b); next.get(b).add(a); }
+
+  const taken = new Set(), seen = new Set();
+  for (const first of namedSet) {
+    if (seen.has(first)) continue;
+    const group = [], todo = [first];
+    seen.add(first);
+    while (todo.length) {
+      const k = todo.pop();
+      group.push(k);
+      for (const n of next.get(k)) if (namedSet.has(n) && !seen.has(n)) { seen.add(n); todo.push(n); }
+    }
+    const around = new Set();
+    for (const k of group) for (const n of next.get(k)) if (!namedSet.has(n) && sends(n) && counts(n)) around.add(n);
+    if (group.every(k => same(k) || held(k)) && [...around].every(same)) group.forEach(k => taken.add(k));
+  }
+
+  const merged = {};
+  for (const k of PATCH_FIELDS) {
+    if (taken.has(k)) merged[k] = sent[k];
+    else if (sends(k) || !dailyMoney.MONEY_KEYS.includes(k)) {
+      merged[k] = k === 'date' ? storedBox(stored, 'date') : (stored[k] == null ? '' : String(stored[k]));
+    }
+  }
+  // Units or a unit cost changed at level 3 and the material cost not named:
+  // units x unit cost, as the page fills it.
+  const changedHere = k => taken.has(k) && !same(k);
+  if (!keeper && !payroll && !namedSet.has('material_cost') && (changedHere('units_purchased') || changedHere('unit_cost'))) {
+    const units = baseNum(merged.units_purchased !== undefined ? merged.units_purchased : stored.units_purchased);
+    const unit = baseNum(merged.unit_cost !== undefined ? merged.unit_cost : stored.unit_cost);
+    merged.material_cost = String(baseNum(units * unit));
+  }
+  return { merged, named };
+}
+
+/** The stored row a save that names its boxes is weighed against, with its version (to the microsecond). */
+async function readBaseRow(sql, companyCode, division, id) {
+  const r = await sql`
+    SELECT d.*, to_char(d.date, 'YYYY-MM-DD') AS base_day,
+           to_char(d.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS version
+    FROM daily_tracking d
+    WHERE d.row_id = ${id} AND d.company_code = ${companyCode} AND d.division = ${division}
+  `;
+  return r.length ? r[0] : null;
+}
+
 /**
  * The division named in the query (D16: a body's does not count), and named
  * as one: the sign-in check reads an unknown name as Turf, so a query naming
@@ -1615,3 +1802,13 @@ module.exports.receipts = Object.freeze({
   readReceipt, replay, settleReceipt, printOf, whoOf, uidOf, ridProblem, viaOf, receiptScope,
   queryDivisionProblem, jobState, refused, RID_RE, RECEIPT_KIND, UNDO_HOURS,
 });
+// A save that names the boxes it changed (`base`), for the old save
+// (api/daily-rows.js PUT): what it writes, and the row as its caller sees it.
+module.exports.baseOf = baseOf;
+module.exports.decideBase = decideBase;
+module.exports.readBaseRow = readBaseRow;
+module.exports.sameAsStored = sameAsStored;
+module.exports.baseDiffers = baseDiffers;
+module.exports.shownFor = shownFor;
+module.exports.PAYROLL_FIELDS = PAYROLL_FIELDS;
+module.exports.BASE_LINKS = BASE_LINKS;
