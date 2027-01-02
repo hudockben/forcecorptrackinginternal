@@ -141,6 +141,19 @@ const FAMILY_NOUNS = {
   'pick-list': { test: t => pickListNamed(t) },
   supplier: { test: t => supplierNamed(t) },
 };
+// 7B-3: a Sales Tracking line on the Quarry page, in the office's words: a
+// line, row or entry of Sales Tracking (or anything put on, taken off or
+// changed in Sales Tracking), a scale or weigh ticket, a scale
+// house sale, load or submission, or a sale named by its day or its customer
+// ("Tuesday's sale", "Sample Customer A's sale"). They open the same family
+// as one's own sale drafts: each tool is offered where its kind's policy lets
+// the login change it (the office's lines at any Quarry level, one's drafts
+// with Quarry Sales).
+const SALES_LINE_NOUNS = /\bsales?\s+tracking\s+(?:lines?|rows?|entr(?:y|ies)|tab)\b|\b(?:on|in|from|of|to|into|off)\s+(?:the\s+)?sales?\s+tracking\b|\b(?:scale|weigh)[\s-]*tickets?\b|\bscale[\s-]*house\s+(?:sales?|submissions?|loads?|tickets?)\b|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day(?:'s|s')\s+(?:[\w#'\/-]+\s+){0,2}?sales?\b(?!\s+(?:reps?|role|level|logins?|team|tax|orders?|tracking|people|person)\b)|\b[A-Za-z0-9][\w.&-]*(?:'s|s')\s+sales?\b(?!\s+(?:reps?|role|level|logins?|team|tax|orders?|tracking|people|person|pipeline|figures?|numbers?|reports?|totals?|goals?|targets?)\b)/i;
+{
+  const DRAFT_NOUNS = FAMILY_NOUNS['quarry-sales'];
+  FAMILY_NOUNS['quarry-sales'] = new RegExp(`${DRAFT_NOUNS.source}|${SALES_LINE_NOUNS.source}`, 'i');
+}
 // Manage Lists (G6): a list by its name (field types, job classes, infill
 // types, cost codes, the employee or equipment list, the roster, Manage
 // Lists itself), an employee's prevailing or non-prevailing rate, or a
@@ -409,7 +422,9 @@ const RECORD_NOUNS = {
   // G5. A haul's report is never deleted from chat (the driver page has no delete).
   fuel: new Set(FUEL_ENTRY_WORDS),
   'fuel-admin': new Set(FUEL_ENTRY_WORDS.concat(['vehicle', 'vehicles', 'truck', 'trucks', 'match', 'matches', 'statement', 'statements'])),
-  'quarry-sales': new Set(['sale', 'sales', 'draft', 'drafts', 'entry', 'entries', 'ticket', 'tickets']),
+  // 7B-3: a Sales Tracking line too (a line, row, load or scale-house submission).
+  'quarry-sales': new Set(['sale', 'sales', 'draft', 'drafts', 'entry', 'entries', 'ticket', 'tickets', 'line', 'lines', 'row', 'rows', 'load', 'loads',
+    'submission', 'submissions', 'scaleticket']),
   // G6: an entry of a Manage Lists list ("the Synthetic field type", "cost
   // code 02-100"), a supplier.
   'pick-list': new Set(['entry', 'entries', 'type', 'types', 'class', 'classes', 'code', 'codes']),
@@ -625,11 +640,28 @@ function fuelAdminDeleteKinds(o) {
   return k;
 }
 
+/**
+ * 7B-3: which of the quarry-sales deletes the object names: one's own sale
+ * draft (the Quarry Sales form's), or a Sales Tracking line (a line, row,
+ * load or scale ticket, or a sale named with Sales Tracking or the scale
+ * house). Both when it names neither, or both (a bare "ticket" or
+ * "submission" is either).
+ */
+const SALES_DELETE_KINDS = ['qsales.delete', 'quarry.sale.delete'];
+const SALES_LINE_HEAD = /^(?:lines?|rows?|loads?|scaleticket)$/;
+function salesDeleteKinds(o) {
+  const draft = o.obj.some(x => /^drafts?$/.test(x));
+  const line = o.obj.some(x => SALES_LINE_HEAD.test(x)) || /\bsales?\s+tracking\b|\bscale[\s-]*house\b/.test(o.w.slice(o.i).join(' '));
+  if (draft && !line) return ['qsales.delete'];
+  if (line && !draft) return ['quarry.sale.delete'];
+  return SALES_DELETE_KINDS;
+}
+
 // The word before a record noun that says whose record it is, where two
 // families keep the noun: "the procurement entry", "the fuel entry", "the
 // sale draft", "the timesheet draft". Fuel's and the fuel office's records
 // are the same entries, as a supplier's and a report's contacts share a noun.
-const HEAD_OWNER = { procurement: /^procurement$/, timesheet: /^(?:timesheets?|time)$/, fuel: /^fuel$/, 'fuel-admin': /^fuel$/, 'quarry-sales': /^(?:sales?|quarry)$/ };
+const HEAD_OWNER = { procurement: /^procurement$/, timesheet: /^(?:timesheets?|time)$/, fuel: /^fuel$/, 'fuel-admin': /^fuel$/, 'quarry-sales': /^(?:sales?|quarry|tracking|house|scale|weigh)$/ };
 const SIBLING = { fuel: 'fuel-admin', 'fuel-admin': 'fuel', 'supplier-contact': 'report-contact', 'report-contact': 'supplier-contact' };
 /**
  * Does the object's head name a record of another family typed in the
@@ -661,6 +693,7 @@ function deleteTargets(text, families) {
     out.add(f);
     if (f === 'report') kinds.report = [...new Set((kinds.report || []).concat(reportDeleteKinds(o)))];
     if (f === 'fuel-admin') kinds[f] = [...new Set((kinds[f] || []).concat(fuelAdminDeleteKinds(o)))];
+    if (f === 'quarry-sales') kinds[f] = [...new Set((kinds[f] || []).concat(salesDeleteKinds(o)))];
   };
   for (const o of deleteObjects(joinScaleName(text))) {
     const { w, i, obj, head, p, container, containerHead, only } = o;
@@ -731,6 +764,8 @@ function deleteTargets(text, families) {
       if (obj.some(x => nouns.has(x)) || (CONTAINER_RE[f] && CONTAINER_RE[f].test(rest))) add(f, o);
     }
   }
+  // 7B-3: a quarry sale named as neither a draft nor a Sales Tracking line keeps both deletes, as before.
+  if (kinds['quarry-sales'] && SALES_DELETE_KINDS.every(k => kinds['quarry-sales'].includes(k))) delete kinds['quarry-sales'];
   return { families: families.filter(f => out.has(f)), kinds };
 }
 function deleteFamilies(text, families) {
@@ -754,7 +789,7 @@ const FAMILY_KINDS = {
   fuel: ['fuel.delete-draft'],
   'fuel-admin': ['fueladmin.delete', 'fuel.vehicle.delete', 'fuel.match.delete'],
   driver: [],
-  'quarry-sales': ['qsales.delete'],
+  'quarry-sales': ['qsales.delete', 'quarry.sale.delete'],
   'pick-list': ['list.entry.delete'],
   supplier: ['supplier.delete'],
 };

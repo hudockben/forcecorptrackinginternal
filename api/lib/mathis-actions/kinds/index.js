@@ -17,8 +17,8 @@
  * lists and the supplier list (lists). PR 5 G7 the CRM: a division's
  * contacts, companies and schools, opportunities and Turf's fields, and
  * Turf's CRM pick lists (crm). PR 5 G8 the Construction Schedule's templates
- * and the Scale of Economy's entries (templates). Each later group adds its
- * own.
+ * and the Scale of Economy's entries (templates). 7B-3 the quarry office's
+ * Sales Tracking lines (quarry-lines). Each later group adds its own.
  *
  * Each module gives:
  *   TOOLS     the propose tools: { name, kind, family, verb, danger, ledger,
@@ -74,7 +74,10 @@ const MODULES = [require('./procurement'), require('./supplier-contacts'),
   // docs8 D: a file Mathis made, saved in the library (offered by makeToolsFor).
   require('./library-save'),
   // docs8 E: people tagged on a library file (offered by tagToolsFor).
-  require('./tags')];
+  require('./tags'),
+  // 7B-3: the quarry office's Sales Tracking lines (the drafts' family, home
+  // quarry), last, so every earlier kind, tool and records kind keeps its place.
+  require('./quarry-lines')];
 
 const KINDS = {};
 const TOOLS = [];

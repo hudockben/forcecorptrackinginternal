@@ -6303,10 +6303,10 @@
     }, 0));
     // A Mathis card that changed Sales Tracking, in this tab or another of
     // this browser ({ kind: 'quarry-sales-lines' } on the channel, sent by
-    // mathis.js's Sales card): read again, as the minute's read does.
-    // (The kind joins FCT_RECORDS_LISTENS, the list the panel tells the
-    // server this page reads again, with 7B-3's Sales cards: the server knows
-    // each kind a page names there.)
+    // mathis.js's Sales card): read again, as the minute's read does. The
+    // panel on this page is offered those cards because this listener is
+    // here (FCT_RECORDS_LISTENS, the list it tells the server, 7B-3).
+    window.FCT_RECORDS_LISTENS = (window.FCT_RECORDS_LISTENS || []).concat(['quarry-sales-lines']);
     try {
       if (typeof BroadcastChannel === 'function') {
         new BroadcastChannel('fct-records').addEventListener('message', ev => {
