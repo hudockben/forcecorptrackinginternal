@@ -13,7 +13,7 @@ const { sweepInjectedObRows } = require('../lib/dust-ob-injected');
 const { withoutStamps } = require('../lib/injected-stores');
 const QUARRY_ENTRIES = require('../lib/quarry-entries');
 // What a job page left open since before the current build may still do.
-const { MIN_LIST_REV, pageRev, minPageRevFor, isCurrentPage, oldJobPage, refuseOldPage, refuseOldSchedule } = require('../lib/page-rev');
+const { MIN_LIST_REV, pageRev, minPageRevFor, maxQuarryRev, isCurrentPage, oldJobPage, refuseOldPage, refuseOldSchedule } = require('../lib/page-rev');
 // A save that would wipe a list: refused (api/lib/wipe-guard.js).
 const { wipeSpecFor, checkWipe, refuseWipe, refuseUnchecked } = require('../lib/wipe-guard');
 // Machines renamed from the equipment register: old names saved by a stale tab
@@ -501,7 +501,7 @@ module.exports = async (req, res) => {
   res.setHeader('Access-Control-Allow-Origin', '*');
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-FCT-Page-Rev');
-  res.setHeader('Access-Control-Expose-Headers', 'X-FCT-Min-Page-Rev');
+  res.setHeader('Access-Control-Expose-Headers', 'X-FCT-Min-Page-Rev, X-FCT-Min-Quarry-Rev');
 
   if (req.method === 'OPTIONS') return res.status(200).end();
 
@@ -740,10 +740,11 @@ module.exports = async (req, res) => {
   const SE = key === 'fct_scheduler_assignments' || key === 'fct_scheduler_crews' ? require('../lib/scheduler-entries') : null;
   if (SE && req.method === 'POST') return SE.handlePost(sql, req, res, payload, key, scopedKey);
   if (SE && req.method === 'PATCH') return SE.refusePatch(res);
-  // Quarry Sales Tracking's lines (api/lib/quarry-entries.js, 7B-1): changed
-  // one line at a time, or several all or nothing, on the version read
-  // (POST); no page sends one yet. Never by a partial update. Its whole save
-  // (PUT, below) is weighed by the page's build (QE.refuseWholeSave).
+  // Quarry Sales Tracking's lines (api/lib/quarry-entries.js): changed one
+  // line at a time, or several all or nothing, on the version read (POST),
+  // as the Quarry page does from build 1 (7B-2) and Mathis does. Never by a
+  // partial update. Its whole save (PUT, below) is weighed by the page's
+  // build (QE.refuseWholeSave): refused from every page since 7B-2.
   const QE = QUARRY_ENTRIES.isOpKey(key) ? QUARRY_ENTRIES : null;
   if (QE && req.method === 'POST') return QE.handlePost(sql, req, res, payload, key, scopedKey);
   if (QE && req.method === 'PATCH') return QE.refusePatch(res);
@@ -770,6 +771,11 @@ module.exports = async (req, res) => {
       res.setHeader('X-FCT-Min-Page-Rev', String(Math.max(minPageRevFor(payload, division),
         LE.mayWriteListsIn(payload, division) ? MIN_LIST_REV : 0)));
     }
+    // Every Quarry list says the oldest build of the Quarry page the server
+    // takes its tabs' changes from (the highest floor, page-rev.js
+    // MIN_QUARRY_REV): a page of an older build says it is out of date
+    // before a save of its is refused. Advisory; a read is never refused.
+    if (/^fct_quarry_/.test(key) && maxQuarryRev() > 0) res.setHeader('X-FCT-Min-Quarry-Rev', String(maxQuarryRev()));
     // updated_at is returned so a caller doing a read-modify-write can hand it
     // back as `baseUpdatedAt` on the PUT and have the write rejected if anyone
     // else changed the blob in between. Purely additive — callers that ignore
@@ -781,7 +787,9 @@ module.exports = async (req, res) => {
     // machines renamed in its division (api/lib/job-version.js, renamesFor
     // above), and a list key's its version and age (api/lib/list-entries.js).
     // Without it, as before.
-    const withVersion = JV.wantsVersions(req) && (JV.isVersionedKey(key) || LE.isListKey(key));
+    // Quarry Sales Tracking's too: the version Delete N Rows and Bulk Upload
+    // name as read (quarry-entries.js), to the microsecond.
+    const withVersion = JV.wantsVersions(req) && (JV.isVersionedKey(key) || LE.isListKey(key) || Boolean(QE));
     const rows = withVersion
       ? await sql`
           SELECT value, updated_at,
@@ -826,7 +834,10 @@ module.exports = async (req, res) => {
     if (QE) {
       const shown = await QE.forReader(sql, payload.companyCode, key, value);
       value = shown.value;
-      if (shown.version && rows.length) rows[0].updated_at = shown.version;
+      if (shown.version && rows.length) {
+        rows[0].updated_at = shown.version;
+        if (withVersion) rows[0].version = shown.version;
+      }
     } else value = withoutStamps(key, value);
 
     // Dust Control money below level 3 in Dust Control (api/lib/dust-money.js):
@@ -976,13 +987,15 @@ module.exports = async (req, res) => {
     if (savedWithJobs(key) && !isCurrentPage(req, payload, divisionForKey(key) || 'turf')) {
       return refuseOldPage(res, req, payload, `a save of ${key}`);
     }
-    // A quarry list changed one line at a time (quarry-entries.js, 7B-1) is
-    // saved whole only by a Quarry page of no build while its key has no
-    // floor yet (every Quarry page today): from a page of build 1 on (which
-    // never sends one) it is refused, "saved one line at a time", and below
-    // a key's floor (page-rev.js MIN_QUARRY_REV, from 7B-2) with the reload
-    // line; a delete and ?force=1 alike, at every level, nothing written.
-    if (QE && QE.refuseWholeSave(req, res, payload, key, `${value === null ? 'a delete' : 'a save'} of ${key}`)) return;
+    // A quarry list changed one line at a time (quarry-entries.js) is never
+    // saved whole once its key has a floor (page-rev.js MIN_QUARRY_REV; Sales
+    // Tracking from 7B-2): below the floor (an older Quarry tab, which names
+    // no build) it is refused with the reload line, logged, at the lists'
+    // place, before the level, pay and wipe checks (an old page shows a 403
+    // as "kept locally"); from a page of build 1 on (which never sends one),
+    // "saved one line at a time". A delete and ?force=1 alike, at every
+    // level, nothing written.
+    if (QE && QE.refuseWholeSave(req, res, payload, key, `${value === null ? 'a delete' : 'a save'} of ${QE.tabName(key)}`)) return;
     // A list (api/lib/list-entries.js: a division's pick lists and suppliers,
     // the CRM's records, the construction templates, the Scale of Economy
     // entries and units, Lucius's fields and spots) is saved whole only by a

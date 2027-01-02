@@ -989,6 +989,62 @@
     tr.qss-row { background: rgba(34,197,94,0.05); }
     .qss-actions { display: flex; align-items: center; gap: 0.3rem; justify-content: flex-end; }
 
+    /* Sales Tracking saves a line at a time (SALES OPS): the words of a line
+       the server did not take, beside it; notes (a line removed elsewhere,
+       the 30-second Undo, "is back") over the foot of the window, never
+       above the table, so the table does not move as one comes or goes
+       (RS-3). A line's words are held to the part of the table on screen,
+       as wide as it, when the table scrolls sideways (RS-4, sNoteWidth). */
+    tr.op-unsaved { background: rgba(239,68,68,0.07); }
+    tr.op-unsaved td:first-child { box-shadow: inset 3px 0 0 rgba(239,68,68,0.8); }
+    .sales-table tbody tr.op-note-row td {
+      padding: 0; font-size: 0.78rem; color: #fca5a5;
+      background: rgba(239,68,68,0.07); border-top: none; text-align: left;
+    }
+    tr.op-note-row .op-note-in {
+      position: sticky; left: 0; box-sizing: border-box;
+      width: var(--sales-wrap-w, 100%); max-width: 100%;
+      display: flex; align-items: center; flex-wrap: wrap; gap: 0.3rem 0;
+      padding: 0.3rem 0.6rem 0.45rem;
+    }
+    tr.op-note-row .op-note-text { white-space: normal; min-width: 0; }
+    tr.op-note-row button, .sales-note button {
+      margin-left: 0.5rem; font: inherit; font-size: 0.76rem; cursor: pointer;
+      background: transparent; border: 1px solid currentColor; border-radius: 4px;
+      color: inherit; padding: 1px 8px; min-height: 26px;
+    }
+    .sales-notes {
+      position: fixed; left: 12px; bottom: 12px; z-index: 400;
+      width: min(30rem, calc(100vw - 96px));
+      display: flex; flex-direction: column; gap: 0.35rem; margin: 0;
+      pointer-events: none;
+    }
+    .sales-notes:empty { display: none; }
+    .sales-note {
+      display: flex; align-items: center; flex-wrap: wrap; gap: 0.25rem;
+      font-size: 0.8rem; padding: 0.4rem 0.7rem; border-radius: 6px;
+      background: linear-gradient(rgba(59,130,246,0.16), rgba(59,130,246,0.16)), var(--surface);
+      border: 1px solid rgba(59,130,246,0.45); color: var(--text);
+      box-shadow: 0 6px 20px rgba(0,0,0,0.45); pointer-events: auto;
+    }
+    .sales-note.is-warn { background: linear-gradient(rgba(245,158,11,0.16), rgba(245,158,11,0.16)), var(--surface); border-color: rgba(245,158,11,0.5); }
+    .sales-note .sales-note-text { flex: 1 1 14rem; min-width: 0; }
+    .sales-note button.sales-undo { font-weight: 600; color: #93c5fd; }
+    .quarry-old-banner {
+      display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap;
+      margin: 0.5rem 1rem 0; padding: 0.55rem 0.9rem; border-radius: 6px; font-size: 0.86rem;
+      background: rgba(245,158,11,0.12); border: 1px solid rgba(245,158,11,0.5); color: var(--text);
+    }
+    .quarry-old-banner[hidden] { display: none; }
+    .quarry-old-banner button {
+      font: inherit; cursor: pointer; background: transparent; color: inherit; min-height: 30px;
+      border: 1px solid rgba(245,158,11,0.7); border-radius: 4px; padding: 2px 10px;
+    }
+    .bulk-preview td.status.ok .removed-note { color: #fbbf24; }
+    .bulk-preview tr.rechecked td:first-child { box-shadow: inset 3px 0 0 #fbbf24; }
+    .bulk-recheck { margin: 0 0 0.5rem; padding: 0.45rem 0.7rem; border-radius: 6px; font-size: 0.82rem;
+      background: rgba(245,158,11,0.1); border: 1px solid rgba(245,158,11,0.45); }
+
     .sales-empty {
       text-align: center; padding: 2.5rem 1rem;
       color: var(--muted); font-size: 0.8rem;
@@ -1408,6 +1464,10 @@
     <div class="tab-bar-spacer"></div>
     <button class="btn-manage-lists" onclick="openManageLists()">⚙ Manage Lists</button>
   </nav>
+  <div class="quarry-old-banner" id="quarryOldPage" role="alert" hidden>
+    <span>This Quarry page is out of date. Reload it to keep saving.</span>
+    <button type="button" onclick="location.reload()">Reload</button>
+  </div>
 
   <!-- ── Panels (intentionally blank) ── -->
   <div class="tab-panel active" id="tab-home">
@@ -1703,6 +1763,7 @@
         <button class="btn-add-row btn-danger" id="salesDeleteFilteredBtn" onclick="deleteFilteredRows('sales')" disabled>Delete 0 Rows</button>
         <div class="sales-summary" id="salesSummary"></div>
       </div>
+      <div class="sales-notes" id="salesNotes" aria-live="polite"></div>
       <div class="sales-table-wrap">
         <table class="sales-table">
           <thead>
@@ -2890,6 +2951,52 @@
     const user  = (() => { try { return JSON.parse(localStorage.getItem('fct_user')); } catch { return null; } })();
     if (!token || !user) { window.location.replace('index.html'); }
 
+    // ── This page's build ───────────────────────────────────────
+    // Which build of the Quarry page a request comes from, sent as
+    // X-FCT-Page-Rev on every request to a Quarry list (/api/data/fct_quarry_*)
+    // and to the Quarry Sales submissions: the server takes a tab's changes
+    // only from a build at or above that tab's floor (api/lib/page-rev.js
+    // MIN_QUARRY_REV), and refuses an older page's with the reload line.
+    //   1  Sales Tracking saves one line at a time (SALES OPS, 7B-2).
+    // Every answer from a Quarry list names the oldest build the server takes
+    // (X-FCT-Min-Quarry-Rev): a page older than that says so at once, in the
+    // banner under the tabs, before a save of its is refused.
+    const QUARRY_PAGE_REV = '1';
+    const QUARRY_REV_URL = /^\/api\/(?:data\/fct_quarry_|quarry-sales-submissions(?:[?\/]|$))/;
+    function quarryOutOfDate() {
+      const el = document.getElementById('quarryOldPage');
+      if (el) el.hidden = false;
+    }
+    function qFetch(url, init = {}) {
+      const u = String(url);
+      if (!QUARRY_REV_URL.test(u)) return fetch(url, init);
+      const headers = Object.assign({}, init.headers || {}, { 'X-FCT-Page-Rev': QUARRY_PAGE_REV });
+      return fetch(url, Object.assign({}, init, { headers })).then(res => {
+        try {
+          const min = res && res.headers && typeof res.headers.get === 'function' ? Number(res.headers.get('X-FCT-Min-Quarry-Rev')) : 0;
+          if (Number.isFinite(min) && min > Number(QUARRY_PAGE_REV)) quarryOutOfDate();
+        } catch (_) { /* a header this browser cannot read: the save's own answer says it */ }
+        return res;
+      });
+    }
+    // A save the server refused, in its words (a 4xx with a detail: out of
+    // date, a wipe refused, not at this level), for the alert every Quarry
+    // save shows; a lost connection keeps the save's own line.
+    function quarrySaveError(key, status, text) {
+      const err = new Error(`PUT ${key} → ${status} ${text || ''}`);
+      let j = null;
+      try { j = text ? JSON.parse(text) : null; } catch (_) { j = null; }
+      if (status >= 400 && status < 500 && j && (j.detail || j.error)) {
+        err.refused = true;
+        err.detail = String(j.detail || j.error);
+        if (status === 409 && j.error === 'Reload') quarryOutOfDate();
+      }
+      return err;
+    }
+    function quarrySaveWords(err, fallback) {
+      return err && err.detail ? `Not saved: ${err.detail}` : fallback;
+    }
+
     // ── Header user info ────────────────────────────────────────
     // A company admin sets a username to whatever they type: escaped.
     document.getElementById('userAvatar').textContent =
@@ -2988,7 +3095,7 @@
     let saveInFlight = false;
 
     async function fetchLists() {
-      const res = await fetch(`/api/data/${QUARRY_LISTS_KEY}`, {
+      const res = await qFetch(`/api/data/${QUARRY_LISTS_KEY}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`GET ${QUARRY_LISTS_KEY} → ${res.status}`);
@@ -3007,10 +3114,10 @@
         body: payBody(QUARRY_LISTS_KEY, value),
       };
       if (opts.keepalive) init.keepalive = true;
-      const res = await fetch(`/api/data/${QUARRY_LISTS_KEY}`, init);
+      const res = await qFetch(`/api/data/${QUARRY_LISTS_KEY}`, init);
       if (!res.ok) {
         const text = await res.text().catch(() => '');
-        throw new Error(`PUT ${QUARRY_LISTS_KEY} → ${res.status} ${text}`);
+        throw quarrySaveError(QUARRY_LISTS_KEY, res.status, text);
       }
       await notePaySaved(res);
     }
@@ -3030,7 +3137,7 @@
           await putLists(snapshot);
         } catch (err) {
           console.error('[quarry] save failed:', err);
-          alert('Could not save changes — please check your connection and try again.');
+          alert(quarrySaveWords(err, 'Could not save changes — please check your connection and try again.'));
         } finally {
           saveInFlight = false;
         }
@@ -3322,8 +3429,6 @@
 
     let salesRows = [];
     let salesLoaded = false;
-    let salesSavePending = null;
-    let salesSaveInFlight = false;
     let salesFetchedOnce = false;
     // The entries the table last rendered, in its order — what ⇩ Download
     // hands over. Read off the render rather than re-filtered, because not
@@ -3340,10 +3445,18 @@
       return `${d.getFullYear()}-${m}-${day}`;
     }
 
-    function normalizeSalesRow(r) {
+    // A line as the page keeps it. One read from the server keeps its `_l`
+    // (the version it was read at) and is never given an id here: an id the
+    // page minted for a stored line was a new one at every read, so no change
+    // could ever find it again. The server gives such a line its own id on
+    // the first read (api/lib/quarry-entries.js heal); one that still comes
+    // without is shown read-only ("Reload to edit this line"). A line made
+    // here (+ Add Row, Bulk Upload) gets the page's id.
+    function normalizeSalesRow(r, opts = {}) {
       const row = (r && typeof r === 'object') ? r : {};
-      return {
-        id: row.id || (Date.now() + '-' + Math.random().toString(36).slice(2, 7)),
+      const id = row.id === undefined || row.id === null || row.id === '' ? '' : String(row.id);
+      const out = {
+        id: id || (opts.fromServer ? '' : (Date.now() + '-' + Math.random().toString(36).slice(2, 7))),
         date: typeof row.date === 'string' ? row.date : '',
         locationId: row.locationId || '',
         locationName: row.locationName || '',
@@ -3357,87 +3470,56 @@
         payment: row.payment === 'Cash' || row.payment === 'Credit' ? row.payment : '',
         pricePerTon: row.pricePerTon === '' || row.pricePerTon === null || row.pricePerTon === undefined ? '' : Number(row.pricePerTon),
       };
+      if (opts.fromServer && typeof row._l === 'string') out._l = row._l;
+      return out;
     }
 
     function normalizeSalesRows(value) {
       if (!Array.isArray(value)) return [];
-      return value.map(normalizeSalesRow);
+      return value.map(r => normalizeSalesRow(r, { fromServer: true }));
     }
 
-    async function fetchSales() {
-      const res = await fetch(`/api/data/${QUARRY_SALES_KEY}`, {
+    // The list as stored, with the version it was read at (to the
+    // microsecond: Delete N Rows and Bulk Upload name it as read).
+    async function fetchSalesRead() {
+      const res = await qFetch(`/api/data/${QUARRY_SALES_KEY}?versions=1`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`GET ${QUARRY_SALES_KEY} → ${res.status}`);
       const data = await res.json();
-      return normalizeSalesRows(data.value);
+      return { rows: normalizeSalesRows(data.value), version: data.version || null };
+    }
+    async function fetchSales() {
+      return (await fetchSalesRead()).rows;
     }
 
-    async function putSales(value, opts = {}) {
-      const init = {
-        method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ value }),
-      };
-      if (opts.keepalive) init.keepalive = true;
-      const res = await fetch(`/api/data/${QUARRY_SALES_KEY}`, init);
-      if (!res.ok) {
-        // 409 = backend bulk-wipe protection refused the save (e.g. empty
-        // list against a non-trivial existing table). Surface the detail.
-        if (res.status === 409) {
-          let detail = 'The server refused this save to prevent accidental data loss.';
-          try { const j = await res.json(); if (j && j.detail) detail = j.detail; } catch {}
-          const err = new Error(detail);
-          err.refused = true;
-          throw err;
-        }
-        const text = await res.text().catch(() => '');
-        throw new Error(`PUT ${QUARRY_SALES_KEY} → ${res.status} ${text}`);
-      }
-    }
-
-    function scheduleSalesSave() {
-      salesSavePending = salesRows.map(r => ({ ...r }));
-      if (salesSaveInFlight) return;
-      flushSalesSave();
-    }
-    async function flushSalesSave() {
-      while (salesSavePending) {
-        const snapshot = salesSavePending;
-        salesSavePending = null;
-        salesSaveInFlight = true;
-        try {
-          await putSales(snapshot);
-        } catch (err) {
-          console.error('[quarry] sales save failed:', err);
-          if (err && err.refused) {
-            alert('Sales save refused:\n\n' + err.message + '\n\nYour edits are kept locally. To force the save, contact an admin.');
-          } else {
-            alert('Could not save sales changes — please check your connection and try again.');
-          }
-        } finally {
-          salesSaveInFlight = false;
-        }
-      }
-    }
-
-    async function refreshSales() {
+    async function refreshSales(opts = {}) {
       // First open: also refresh manage lists so dropdowns reflect other devices.
+      const my = ++_sReadN;
       try {
-        if (listsLoaded) {
-          fetchLists().then(fresh => { quarryLists = fresh; renderSales(); }).catch(() => {});
+        if (listsLoaded && !opts.quiet) {
+          fetchLists().then(fresh => { quarryLists = fresh; sRedraw(true); }).catch(() => {});
         }
         // Read again if a form sale was corrected while the list was on its
         // way: that copy may be from before the correction.
+        const since = _sSeq;
         let fresh, seq, tries = 0;
         do { seq = _saleEditSeq; fresh = await fetchSales(); } while (seq !== _saleEditSeq && ++tries < 3);
-        salesRows = withUnsavedSaleEdits(fresh);
+        // A later read has landed already: this older copy is not laid over
+        // it. (One still on its way does not hold this one back: whoever
+        // awaits this read finds the list loaded.)
+        if (my < _sAppliedN) return;
+        // The minute's read never lands under a box being typed in: it waits
+        // for the cursor to leave the table (SALES OPS). Nor does any other
+        // read once the list is on screen (the one on showing the tab, say):
+        // the lines would move under the keys being typed (RS-1).
+        if ((opts.quiet && salesBusy()) || (salesFetchedOnce && sTyping())) { _sWantRead = true; return; }
+        salesRows = withUnsavedSaleEdits(salesMerge(fresh, since));
+        _sAppliedN = my;
+        _sSeq++;
         salesLoaded = true;
         salesFetchedOnce = true;
-        renderSales();
+        salesRenderKeeping(() => renderSales());
       } catch (err) {
         console.error('[quarry] sales refresh failed:', err);
         if (!salesFetchedOnce) {
@@ -3915,12 +3997,11 @@
         save:    () => scheduleCrushSave(),
         render:  () => renderCrush(),
       },
+      // Sales Tracking's Delete N Rows is one step on the server, counted on
+      // a fresh read (deleteFilteredSales, SALES OPS).
       sales: {
         label: 'Sales Tracking',
         getRows: () => salesRows,
-        setRows: (v) => { salesRows = v; },
-        save:    () => scheduleSalesSave(),
-        render:  () => renderSales(),
       },
     };
 
@@ -3944,7 +4025,101 @@
       btn.disabled = count === 0;
     }
 
+    // Sales Tracking's Delete N Rows (SALES OPS): the list read again, the
+    // lines that match the filters counted on that read, asked with that
+    // count, then removed in one step on the server, all or nothing, checked
+    // against that read: a line changed since is not deleted, and the page
+    // reads again and asks again. A filter that takes every line typed in
+    // here asks a second time (confirmAll). An Undo link shows for 30
+    // seconds. Form sales and Payroll's lines are never counted.
+    async function deleteFilteredSales() {
+      if (_sMulti || !salesLoaded) return;
+      _sMulti = true;
+      const btn = document.getElementById('salesDeleteFilteredBtn');
+      const label = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+      try {
+        await sSettle();
+        for (let round = 0; round < 3; round++) {
+          let read;
+          try { read = await fetchSalesRead(); }
+          catch (err) {
+            alert('Sales Tracking could not be read again, so nothing was deleted. Please check your connection and try again.');
+            return;
+          }
+          const matches = r => r.id && rowMatchesFilters('sales', r) && !isInjectedRow(r);
+          const toDelete = read.rows.filter(matches);
+          if (!toDelete.length) {
+            alert('No lines on Sales Tracking match these filters now, so nothing was deleted.');
+            await refreshSales();
+            return;
+          }
+          const parts = [yearFilterLabel('sales'), monthFilterLabel('sales'), locationFilterLabel('sales'),
+            customerFilterLabel('sales'), productFilterLabel('sales')];
+          const stuck = toDelete.map(r => ({ r, why: bulkRowProblems('sales', r) })).filter(x => x.why.length);
+          let stuckNote = '';
+          if (stuck.length) {
+            const one = stuck.length === 1;
+            const lines = stuck.slice(0, 5).map(({ r, why }) =>
+              `  • ${r.date || 'Undated'}${r.locationName ? ' · ' + r.locationName : ''} — ${why[0]}`);
+            if (stuck.length > 5) lines.push(`  • …and ${stuck.length - 5} more`);
+            stuckNote = `\n\n⚠ ${stuck.length} of ${one ? 'these rows' : 'them'} can't be re-imported until ` +
+              `${one ? 'it is' : 'they are'} fixed in the CSV:\n${lines.join('\n')}`;
+          }
+          const n = toDelete.length;
+          const ok = window.confirm(
+            `Delete ${n} Sales Tracking row${n === 1 ? '' : 's'} matching ${parts.join(' · ')}?\n\n` +
+            `Counted on the list as it is now. An Undo link shows for 30 seconds afterwards. ` +
+            `Tip: ⇩ Download the CSV first; a re-upload adds lines deleted since then back as new lines.` + stuckNote
+          );
+          if (!ok) return;
+          const own = read.rows.filter(r => r.id && !isInjectedRow(r));
+          let confirmAll = false;
+          if (own.length > 1 && n === own.length) {
+            if (!window.confirm(`This deletes every line on Sales Tracking typed in here (${own.length}), not only some of them. Delete them all?`)) return;
+            confirmAll = true;
+          }
+          const ids = toDelete.map(r => r.id);
+          const rows = new Map(toDelete.map(r => [r.id, r]));
+          const landed = [];
+          let refusal = null, conflict = false;
+          for (let at = 0; at < ids.length && !refusal; at += 2000) {
+            const part = ids.slice(at, at + 2000);
+            const rid = sRid();
+            const body = { rid, read: read.version || undefined, ops: part.map(id => ({ op: 'remove', id })) };
+            if (confirmAll) body.confirmAll = true;
+            const r = await sPostRetry(body);
+            if (r.status === 200 && r.body && r.body.ok !== false) part.forEach(id => landed.push({ id, of: rid, row: rows.get(id) }));
+            else if (r.status === 409 && r.body && r.body.error === 'Conflict') { conflict = true; refusal = r; }
+            else refusal = r;
+          }
+          if (landed.length) {
+            const gone = new Set(landed.map(l => l.id));
+            landed.forEach(l => { _sGone.set(l.id, ++_sSeq); _sOps.delete(l.id); _sUnsaved.delete(l.id); });
+            salesRows = salesRows.filter(r => !gone.has(r.id));
+            renderSales();
+            sNoteUndo(`Deleted ${landed.length} line${landed.length === 1 ? '' : 's'}.`, landed);
+          }
+          if (conflict && !landed.length) {
+            alert(`${sWords(refusal)}\n\nThe list is read again now; check the count and delete again.`);
+            continue;
+          }
+          if (refusal) {
+            if (refusal.status === 409 && refusal.body && refusal.body.error === 'Reload') quarryOutOfDate();
+            alert((landed.length ? `${landed.length} of ${n} lines were deleted; the rest were not:\n\n` : 'Not deleted: ') + sWords(refusal));
+          }
+          await refreshSales();
+          return;
+        }
+        alert('The list kept changing while it was being read, so nothing more was deleted. Try again in a moment.');
+      } finally {
+        _sMulti = false;
+        if (btn) { btn.textContent = label; refreshDeleteFilteredBtn('sales'); }
+      }
+    }
+
     function deleteFilteredRows(tab) {
+      if (tab === 'sales') return deleteFilteredSales();
       const cfg = TRACKING_DELETE_CFG[tab];
       if (!cfg) return;
       const rows = cfg.getRows();
@@ -4009,8 +4184,9 @@
        on slow typing) with a filter-as-you-type menu. Engine is shared
        by sales / crushing / daily rows; per-row state is keyed by
        uid = "<tab>:<rowIndex>" so each table can map back to the right
-       data-store. cbOptionsFor returns the option names, cbDispatch
-       commits the user's selection via the existing setters.
+       data-store (Sales Tracking: "salesid:<line id>", see cbDispatch).
+       cbOptionsFor returns the option names, cbDispatch commits the
+       user's selection via the existing setters.
     ═══════════════════════════════════════════ */
     const _cbState = new WeakMap();
 
@@ -4026,7 +4202,7 @@
     }
 
     /** Names list for the dropdown identified by (uid, field).
-     *  uid = "sales:<idx>" | "crush:<idx>" | "daily:<idx>"
+     *  uid = "salesid:<line id>" | "crush:<idx>" | "daily:<idx>"
      *  field = location | employee | equipment | task | customer | product */
     function cbOptionsFor(uid, field) {
       const listKey = field === 'employee' ? 'employees'
@@ -4042,7 +4218,16 @@
      *  list item, we still save the row's id field as the typed string
      *  so free-text entries aren't lost. */
     function cbDispatch(uid, field, value) {
-      const [tab, idxStr] = uid.split(':');
+      let [tab, idxStr] = uid.split(':');
+      // Sales Tracking's boxes name their line by its id ("salesid:<id>"),
+      // found in salesRows now: its index can move while the box is typed
+      // in (a read, an answer, an Undo), and the index the row was drawn at
+      // would be another line's by then (RS-1).
+      if (tab === 'salesid') {
+        const id = uid.slice(uid.indexOf(':') + 1);
+        tab = 'sales';
+        idxStr = String(salesRows.findIndex(r => r.id === id));
+      }
       const idx = parseInt(idxStr, 10);
       if (!Number.isFinite(idx)) return;
       const listKey = field === 'employee' ? 'employees'
@@ -4074,7 +4259,7 @@
         } else {
           row[idField]   = item ? item.id : '';
           row[nameField] = value;
-          scheduleSalesSave();
+          salesChange(row, [idField, nameField], true);
         }
         // A Location / Customer / Product filter the new value is outside of
         // takes the row off the table: re-render, filter menus kept (see
@@ -4182,7 +4367,17 @@
       }
     }
     function cbOnBlur(input) {
-      setTimeout(() => { if (document.activeElement !== input) cbCommitInput(input); }, 120);
+      setTimeout(() => {
+        // A Sales Tracking box drawn again under the cursor is gone: what was
+        // typed in it went on in the box drawn in its place, and is no pick
+        // (salesRenderKeeping). One left first was taken as the table was
+        // drawn (sTakeLeftBoxes). Either way, nothing of it is saved here.
+        if (!input.isConnected && /^salesid:/.test((input.closest('.cb') || { dataset: {} }).dataset.uid || '')) {
+          _cbState.delete(input);
+          return;
+        }
+        if (document.activeElement !== input) cbCommitInput(input);
+      }, 120);
     }
     function cbRenderMenu(input) {
       const state = _cbState.get(input);
@@ -4320,6 +4515,9 @@
     // Re-render a tracking table and, if focus was in one of its rows, put it
     // back in the same cell of that row (rows carry data-row, their index).
     function renderKeepingFocus(tbodyId, render) {
+      // Sales Tracking finds the line again by its id: a read or an answer
+      // can add or take lines, so its index may have moved (SALES OPS).
+      if (tbodyId === 'salesTbody') return salesRenderKeeping(render);
       const tbody = document.getElementById(tbodyId);
       const at = document.activeElement;
       const tr = at && tbody && tbody.contains(at) ? at.closest('tr[data-row]') : null;
@@ -4336,6 +4534,12 @@
     function renderSales(keepFilters) {
       const tbody = document.getElementById('salesTbody');
       if (!tbody) return;
+      // A name typed into a box the cursor has just left is taken first, as
+      // its blur would take it a moment later: that box is about to go.
+      sTakeLeftBoxes(tbody);
+      // Lines removed on another screen leave as the table is drawn again,
+      // so a row's place (data-row) never moves under the cells on screen.
+      if (_sDrop.size) { salesRows = salesRows.filter(r => !_sDrop.has(r.id)); _sDrop.clear(); }
       const addBtn = document.getElementById('salesAddBtn');
       if (addBtn) addBtn.disabled = !salesLoaded;
       const bulkBtn = document.getElementById('salesBulkBtn');
@@ -4358,7 +4562,9 @@
       }
       const visibleEntries = salesRows
         .map((row, originalIdx) => ({ row, originalIdx }))
-        .filter(({ row }) => rowMatchesYear('sales', row) && rowMatchesMonth('sales', row) && rowMatchesLocation('sales', row) && rowMatchesCustomer('sales', row) && rowMatchesProduct('sales', row))
+        // A line the server did not take shows whatever the filters, with
+        // its words (SALES OPS): never out of sight without a word.
+        .filter(({ row }) => _sUnsaved.has(row.id) || (rowMatchesYear('sales', row) && rowMatchesMonth('sales', row) && rowMatchesLocation('sales', row) && rowMatchesCustomer('sales', row) && rowMatchesProduct('sales', row)))
         .sort(byDateDesc);
       salesShown = visibleEntries;
       if (!visibleEntries.length) {
@@ -4383,27 +4589,53 @@
         // its own (editSubmittedSale), which corrects the submitter's list
         // with it. Price / Ton alone is saved with the grid.
         const form = isSalesSubmissionRow(row);
-        const dateChange    = form ? `typeSaleDate(${i}, this)`         : `updateSalesCell(${i}, 'date', this.value, this)`;
-        const tonsInput     = form ? `typeSaleTons(${i}, this)`         : `updateSalesNumber(${i}, 'tons', this.value)`;
-        const paymentChange = form ? `setSalePayment(${i}, this.value)` : `updateSalesCell(${i}, 'payment', this.value)`;
+        // Each handler finds its line by the row's id when it runs (sIx), not
+        // by the index the row was drawn at: a read or an answer can move the
+        // lines in salesRows while a box is being typed in, and the table is
+        // not drawn again under the cursor (RS-1).
+        const dateChange    = form ? `typeSaleDate(sIx(this), this)`         : `updateSalesCell(sIx(this), 'date', this.value, this)`;
+        const tonsInput     = form ? `typeSaleTons(sIx(this), this)`         : `updateSalesNumber(sIx(this), 'tons', this.value)`;
+        const paymentChange = form ? `setSalePayment(sIx(this), this.value)` : `updateSalesCell(sIx(this), 'payment', this.value)`;
+        const lineUid = 'salesid:' + row.id;
+        // A line read without an id of its own (the server gives each one on
+        // its first read; this one came before that could): shown, not edited.
+        if (!row.id) {
+          const ro = v => `<div class="cell-readonly">${(v === '' || v == null) ? '' : escapeHtml(String(v))}</div>`;
+          return `
+          <tr data-row="${i}" title="This line has no id yet, so it cannot be changed here. Reload to edit this line.">
+            <td class="col-date">${ro(row.date)}</td><td>${ro(row.locationName)}</td><td>${ro(row.employeeName)}</td>
+            <td>${ro(row.customerName)}</td><td>${ro(row.productName)}</td><td class="col-num">${ro(row.tons)}</td>
+            <td class="col-payment">${ro(row.payment)}</td><td class="col-num">${ro(row.pricePerTon)}</td>
+            <td class="col-num"><div class="cell-readonly${tax ? '' : ' is-zero'}" id="sales-tax-${i}">${taxRate ? formatMoney(tax) : '—'}</div></td>
+            <td class="col-total"><div class="cell-readonly${total ? '' : ' is-zero'}" id="sales-total-${i}">${formatMoney(total)}</div></td>
+            <td class="col-total"><div class="cell-readonly${total + tax ? '' : ' is-zero'}" id="sales-due-${i}">${formatMoney(total + tax)}</div></td>
+            <td class="col-actions"><span class="cell-readonly" style="font-size:0.72rem">Reload to edit this line</span></td>
+          </tr>`;
+        }
+        const unsaved = _sUnsaved.has(row.id);
+        const rowClass = form ? (unsaved ? ' class="qss-row op-unsaved"' : ' class="qss-row"') : (unsaved ? ' class="op-unsaved"' : '');
+        const note = unsaved
+          ? `<tr class="op-note-row" data-id="${escapeHtml(row.id)}"><td colspan="12"><div class="op-note-in"><span class="op-note-text">Not saved: ${escapeHtml(_sUnsaved.get(row.id))}</span><button type="button" onclick="salesDismiss(sIx(this))">Dismiss</button></div></td></tr>`
+          : '';
         return `
-          <tr${form ? ' class="qss-row" title="Submitted on the Quarry Sales form. Change any cell to correct it — the submitter\'s list is corrected too. To take the sale back out, use the ✕."' : ''} data-row="${i}">
-            <td class="col-date"><input class="cell-input" type="date" value="${escapeHtml(row.date)}" onchange="${dateChange}" /></td>
-            <td>${cbHtml('sales:' + i, 'location', row.locationName || '')}</td>
-            <td>${cbHtml('sales:' + i, 'employee', row.employeeName || '')}</td>
-            <td>${cbHtml('sales:' + i, 'customer', row.customerName || '')}</td>
-            <td>${cbHtml('sales:' + i, 'product',  row.productName  || '')}</td>
-            <td class="col-num"><input class="cell-input" type="number" min="0" step="0.01" value="${row.tons === '' ? '' : row.tons}" placeholder="0" oninput="${tonsInput}"${form ? ` data-sale="tons" onchange="saveSaleTons(salesRows[${i}].id, true)"` : ''} /></td>
-            <td class="col-payment"><select class="cell-select" onchange="${paymentChange}">${paymentOpts}</select></td>
-            <td class="col-num"><input class="cell-input" type="number" min="0" step="${form ? '0.0001' : '0.01'}" value="${row.pricePerTon === '' ? '' : row.pricePerTon}" placeholder="0.00"${form ? ` title="${escapeHtml(salesPriceTitle())}"` : ''} oninput="updateSalesNumber(${i}, 'pricePerTon', this.value)" /></td>
+          <tr${rowClass}${form ? ' title="Submitted on the Quarry Sales form. Change any cell to correct it — the submitter\'s list is corrected too. To take the sale back out, use the ✕."' : ''} data-row="${i}" data-id="${escapeHtml(row.id)}">
+            <td class="col-date"><input class="cell-input" type="date" data-f="date" value="${escapeHtml(row.date)}" onchange="${dateChange}" /></td>
+            <td>${cbHtml(lineUid, 'location', row.locationName || '')}</td>
+            <td>${cbHtml(lineUid, 'employee', row.employeeName || '')}</td>
+            <td>${cbHtml(lineUid, 'customer', row.customerName || '')}</td>
+            <td>${cbHtml(lineUid, 'product',  row.productName  || '')}</td>
+            <td class="col-num"><input class="cell-input" type="number" min="0" step="0.01" data-f="tons" value="${row.tons === '' ? '' : row.tons}" placeholder="0" oninput="${tonsInput}"${form ? ` data-sale="tons" onchange="saveSaleTons(sIdOf(this), true)"` : ''} /></td>
+            <td class="col-payment"><select class="cell-select" data-f="payment" onchange="${paymentChange}">${paymentOpts}</select></td>
+            <td class="col-num"><input class="cell-input" type="number" min="0" step="${form ? '0.0001' : '0.01'}" data-f="pricePerTon" value="${row.pricePerTon === '' ? '' : row.pricePerTon}" placeholder="0.00"${form ? ` title="${escapeHtml(salesPriceTitle())}"` : ''} oninput="updateSalesNumber(sIx(this), 'pricePerTon', this.value)" /></td>
             <td class="col-num"><div class="cell-readonly${tax ? '' : ' is-zero'}" id="sales-tax-${i}" title="${escapeHtml(salesTaxTitle(row))}">${taxRate ? formatMoney(tax) : '—'}</div></td>
             <td class="col-total"><div class="cell-readonly${total ? '' : ' is-zero'}" id="sales-total-${i}" title="Revenue, excluding sales tax. This is the figure Home, Analytics, Inventory and Break-Even read.">${formatMoney(total)}</div></td>
             <td class="col-total"><div class="cell-readonly${total + tax ? '' : ' is-zero'}" id="sales-due-${i}" title="Net sales plus sales tax — what the customer owes on this load.">${formatMoney(total + tax)}</div></td>
             <td class="col-actions">${form
-              ? `<div class="qss-actions">${QSS_BADGE}<button class="row-del-btn" style="width:auto" title="Remove this sale — it goes from here and from the submitter's list" onclick="deleteSubmittedSale(${i})">✕</button></div>`
-              : `<button class="row-del-btn" title="Delete row" onclick="deleteSalesRow(${i})">✕</button>`}</td>
-          </tr>`;
+              ? `<div class="qss-actions">${QSS_BADGE}<button class="row-del-btn" style="width:auto" title="Remove this sale — it goes from here and from the submitter's list" onclick="deleteSubmittedSale(sIx(this))">✕</button></div>`
+              : `<button class="row-del-btn" title="Delete row" onclick="deleteSalesRow(sIx(this))">✕</button>`}</td>
+          </tr>${note}`;
       }).join('');
+      sNoteWidth();
 
       updateSalesSummary();
     }
@@ -4445,7 +4677,9 @@
     // dialog's Download → delete → re-upload loop brings every row back: the
     // Row ID pairs each line with its row (updated in place, never added
     // beside itself, a Payroll / form row never copied), identical loads each
-    // count, and blank cells import blank. See bulkMatchExisting.
+    // count, and blank cells import blank. See bulkMatchExisting. On Sales
+    // Tracking a re-upload adds lines deleted since then back as new lines
+    // (under new Row IDs: the server keeps a deleted line deleted).
     //
     // Excel is the one to work in: dates as real dates, money as money, and
     // each row's arithmetic as formulas — change an input and the row follows.
@@ -5298,8 +5532,10 @@
       productId:  'product_id',  productName:  'product_name',
     };
     const saleRowById = id => salesRows.find(r => r.id === id);
-    const saleCell = (index, selector) =>
-      document.querySelector(`#salesTbody tr[data-row="${index}"] ${selector}`);
+    const saleCell = (index, selector) => {
+      const tr = salesRows[index] ? sTrOf(salesRows[index].id) : null;
+      return tr ? tr.querySelector(selector) : null;
+    };
     // A date the server takes; a half-typed one ("0002-03-15") is not.
     const saleDateOk = v => /^20\d{2}-\d{2}-\d{2}$/.test(String(v || ''));
     const saleTonsOk = v => v !== '' && Number.isFinite(Number(v)) && Number(v) > 0;
@@ -5330,7 +5566,7 @@
       const body = {};
       Object.keys(set).forEach(k => { body[SALE_FORM_KEYS[k]] = set[k]; });
       // keepalive: the change still arrives if the tab is closed on it.
-      const res = await fetch('/api/quarry-sales-submissions?action=correct&id=' + encodeURIComponent(subId), {
+      const res = await qFetch('/api/quarry-sales-submissions?action=correct&id=' + encodeURIComponent(subId), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ set: body }),
@@ -5491,24 +5727,640 @@
     // a tab closes can be dropped, and a phone's browser may never fire it.
     window.addEventListener('pagehide', flushSaleEditsOnUnload);
 
+    /* ══ SALES OPS: begin ═══════════════════════════════════════════════════
+       Sales Tracking saves one line at a time (build 1, 7B-2).
+       Until now every keystroke on the tab saved the whole list this page had
+       read (PUT /api/data/fct_quarry_sales), and a window left open since
+       Friday put Friday's copy back over every change made since: a
+       colleague's, the scale house's, Mathis's. Now each change goes to the
+       server as one op on one line (POST /api/data/fct_quarry_sales, api/lib/
+       quarry-entries.js: add, set, remove, restore), and the page never sends
+       the whole list again:
+       - a typed box (tons, Price / Ton) is sent 800 ms after its last
+         keystroke, a date once its box is left, a pick (pit, employee,
+         customer, product, payment) at once, and all of it at once when the
+         cursor leaves the table, the window is hidden or the page is left;
+       - one op of a line is out at a time: what is changed meanwhile goes in
+         the next `set`, which names only the fields changed, as they are
+         then; a new line goes as an `add` first;
+       - each op carries a request id (rid). An answer lost (none came, a
+         server error, the list busy) is asked for again under the same rid,
+         the value kept, while the page is open, and the server makes the
+         change once. Single ops go as keepalive, so one out when the page is
+         left still arrives;
+       - an answer's line is taken: its fields, but not those changed here
+         since, not one whose box has the cursor, and never its `_l`;
+       - a change the server refuses is said in its words beside the line,
+         which stays on screen marked "not saved" (a new line too) until
+         Dismiss, then the list is read again; a line removed on another
+         screen goes, with a note that says so;
+       - the ✕ on a line typed in here removes it with a remove op, and an
+         Undo link shows for 30 seconds above the table (a restore naming that
+         remove, which the server takes only while the line is still removed
+         by it). A sale from the Quarry Sales form (qss-) keeps its own ✕,
+         which removes the submission, and never gets the link; Payroll's
+         lines are not on this tab;
+       - Delete N Rows reads the list again, counts the lines that match on
+         that read, asks with that count, and removes them in one step, all
+         or nothing, checked against that read (a line changed since it is
+         not deleted: the page reads again and asks again), with the same
+         30-second Undo; Bulk Upload works its matches out again on a fresh
+         read, asks the server which Row IDs were deleted before (those come
+         back as new lines, and the preview says so), shows the preview
+         again where anything differs, and then adds and changes its lines in
+         one step; the list names it creates are saved only once the lines
+         land;
+       - the list is read again every minute while the tab shows and the
+         window is visible, and on coming back to the window, never while a
+         box of the table has the cursor or an op is waiting or out; a read
+         keeps what this page still owes (a change not yet answered, a line
+         not yet added, a line not saved) and does not bring back a line
+         removed here;
+       - a message on the 'fct-records' channel that Sales Tracking changed
+         in this browser ('quarry-sales-lines', a Mathis card's): the list is
+         read again as above;
+       - the table is never drawn again under a box being typed in (RS-1):
+         a read of the list waits, and a line put back by Undo or by a
+         refused remove, a line removed elsewhere and a refusal's words are
+         drawn once the cursor leaves the table. Every row carries its line's
+         id (data-id), and each handler and box finds its line by that id
+         when it runs, never by the index the row was drawn at. Drawn again
+         with the cursor in it all the same (a date re-sorting its line),
+         the same box of the same line gets the cursor back, the caret where
+         it was and a half-typed name still in it, unsaved.
+       The sale's other cells on a form sale are corrected one sale at a time
+       through /api/quarry-sales-submissions?action=correct (PR 686, above),
+       and its Price / Ton with a `set` here. */
+    const SALES_OP_WAIT_MS = 800;
+    const SALES_UNDO_MS = 30000;
+    const SALES_POLL_MS = 60000;
+    const SALES_OP_FIELDS = ['date', 'locationId', 'locationName', 'employeeId', 'employeeName', 'customerId', 'customerName',
+      'productId', 'productName', 'tons', 'payment', 'pricePerTon'];
+    const _sTab = 'qs' + Date.now().toString(36) + '.' + Math.random().toString(36).slice(2, 8);
+    let _sN = 0;
+    const sRid = () => `${_sTab}.${++_sN}`;
+    // Line id → its queue: { out, pend (field names owed), failed (refused,
+    // sent again with the next change), remove, addRefused, timer, tries }.
+    const _sOps = new Map();
+    // Line id → the server's words on a change it refused ("not saved").
+    const _sUnsaved = new Map();
+    // One counter for this tab's reads of the list and the answers taken.
+    let _sSeq = 0;
+    let _sReadN = 0;              // reads of the list started…
+    let _sAppliedN = 0;           // …and the latest one laid on the table
+    const _sLanded = new Map();   // line id → the counter when an answer of it was taken
+    const _sGone = new Map();     // line id → the counter when its remove was answered
+    const _sDrop = new Set();     // lines to take off at the next render (removed elsewhere)
+    let _sMulti = false;          // Delete N Rows or Bulk Upload on its way
+    let _sWantRead = false;       // a read skipped while the table was busy
+    let _sRenderOwed = false;     // a line re-dated by an answer, drawn once the cursor leaves
+    let _sFiltersOwed = false;    // …and the filter menus with it (lists read again)
+
+    const sRowById = id => salesRows.find(r => r.id === id);
+    // A row of the table by its line's id, and the line a cell belongs to,
+    // found when asked (RS-1): a row's place in salesRows (data-row) moves
+    // when a read or an answer adds or takes lines before the table is drawn
+    // again, and the handlers drawn into it must not follow the old place.
+    function sTrOf(id) {
+      if (!id) return null;
+      const esc = window.CSS && CSS.escape ? CSS.escape(String(id)) : String(id).replace(/["\\]/g, '\\$&');
+      return document.querySelector(`#salesTbody tr[data-row][data-id="${esc}"]`);
+    }
+    function sIdOf(el) {
+      const tr = el && el.closest ? el.closest('tr[data-id]') : null;
+      return tr ? tr.dataset.id : null;
+    }
+    function sIx(el) {
+      const id = sIdOf(el);
+      return id ? salesRows.findIndex(r => r.id === id) : -1;
+    }
+    // A box of the table has the cursor: nothing draws the table under it.
+    function sTyping() {
+      const tbody = document.getElementById('salesTbody');
+      const a = document.activeElement;
+      return !!(tbody && a && tbody.contains(a) && a.matches('input, select, textarea'));
+    }
+    // The table drawn again now, or once the cursor has left it.
+    function sRedraw(filters) {
+      if (sTyping()) {
+        _sRenderOwed = true;
+        if (filters) _sFiltersOwed = true;
+        sRenumber();
+        return;
+      }
+      if (filters) _sFiltersOwed = false;
+      salesRenderKeeping(() => renderSales(!filters));
+    }
+    // Lines added or taken while the table waits: each row's data-row and
+    // money cells' ids follow its line's place now.
+    function sRenumber() {
+      document.querySelectorAll('#salesTbody tr[data-row][data-id]').forEach(tr => {
+        const i = salesRows.findIndex(r => r.id === tr.dataset.id);
+        if (i < 0 || String(i) === tr.dataset.row) return;
+        tr.dataset.row = String(i);
+        ['tax', 'total', 'due'].forEach(k => { const c = tr.querySelector(`[id^="sales-${k}-"]`); if (c) c.id = `sales-${k}-${i}`; });
+      });
+    }
+    // Boxes the cursor has left whose name is not taken yet (their blur takes
+    // it 120 ms later): taken now, before the table is drawn over them.
+    function sTakeLeftBoxes(tbody) {
+      tbody.querySelectorAll('.cb-input').forEach(input => {
+        if (input !== document.activeElement && _cbState.has(input)) cbCommitInput(input);
+      });
+    }
+    // A line's "Not saved" words sit in one cell across the whole table,
+    // which scrolls sideways on a narrow screen. The words are held to the
+    // part of the table on screen (position: sticky), as wide as it (RS-4).
+    function sNoteWidth() {
+      const tbody = document.getElementById('salesTbody');
+      const wrap = tbody && tbody.closest('.sales-table-wrap');
+      if (wrap && wrap.clientWidth) wrap.style.setProperty('--sales-wrap-w', wrap.clientWidth + 'px');
+    }
+    window.addEventListener('resize', sNoteWidth);
+    function sQ(id) {
+      let q = _sOps.get(id);
+      if (!q) { q = { out: null, pend: new Set(), failed: new Set(), remove: null, addRefused: false, timer: null, tries: 0 }; _sOps.set(id, q); }
+      return q;
+    }
+    // A line in a few words, for the notes: "12/02 Sample Customer A 22 t".
+    function salesLineLabel(row) {
+      if (!row) return 'a line';
+      const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(row.date || '');
+      const t = Number(row.tons);
+      return [d ? `${d[2]}/${d[3]}` : 'Undated', row.customerName || row.productName || '',
+        row.tons !== '' && Number.isFinite(t) ? `${formatTons(t)} t` : ''].filter(Boolean).join(' ');
+    }
+    // The value a field is sent as: numbers as numbers, blank as ''.
+    function sVal(row, f) {
+      const v = row[f];
+      if (f === 'tons' || f === 'pricePerTon') return v === '' || v === null || v === undefined || !Number.isFinite(Number(v)) ? '' : Number(v);
+      return v === undefined || v === null ? '' : v;
+    }
+    function sFieldsOf(row, names) {
+      const o = {};
+      (names || SALES_OP_FIELDS).forEach(f => { o[f] = sVal(row, f); });
+      return o;
+    }
+
+    async function sPost(body, opts = {}) {
+      try {
+        const res = await qFetch(`/api/data/${QUARRY_SALES_KEY}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+          body: JSON.stringify(body),
+          keepalive: !!opts.keepalive,
+        });
+        let j = null;
+        try { j = await res.json(); } catch (_) { j = null; }
+        return { status: res.status, body: j || {}, net: false };
+      } catch (err) {
+        return { status: 0, body: {}, net: true, err };
+      }
+    }
+    // Asked again under the same rid: no answer, a server error, the list busy.
+    const sRetryable = r => r.net || r.status >= 500 || (r.status === 409 && r.body && r.body.error === 'Busy');
+    const sWords = r => (r.body && (r.body.detail || r.body.error)) || (r.net ? 'No answer from the server.' : `The server answered ${r.status}.`);
+    async function sPostRetry(body, tries = 6) {
+      let wait = 400;
+      for (let i = 0; ; i++) {
+        const r = await sPost(body);
+        if (!sRetryable(r) || i >= tries) return r;
+        await new Promise(done => setTimeout(done, wait));
+        wait = Math.min(wait * 2, 8000);
+      }
+    }
+
+    // A change made on screen (the row already holds it), owed to the server.
+    function salesChange(row, fields, now) {
+      if (!row || !row.id) return;
+      const q = sQ(row.id);
+      fields.forEach(f => q.pend.add(f));
+      clearTimeout(q.timer);
+      q.timer = null;
+      if (now) sPump(row.id);
+      else q.timer = setTimeout(() => { q.timer = null; sPump(row.id); }, SALES_OP_WAIT_MS);
+    }
+
+    // The next op of a line, if none is out. `force`: the page is hidden or
+    // going away, so a date still in its box goes too.
+    function sPump(id, force) {
+      const q = _sOps.get(id);
+      if (!q || q.out) return;
+      clearTimeout(q.timer);
+      q.timer = null;
+      if (q.remove) {
+        q.out = { kind: 'remove', rid: q.remove.rid, body: { rid: q.remove.rid, op: 'remove', id }, row: q.remove.row, undo: q.remove.undo };
+        q.remove = null;
+        sSend(id);
+        return;
+      }
+      const row = sRowById(id);
+      if (!row) { if (!q.pend.size) _sOps.delete(id); return; }
+      if (q.addRefused && (q.pend.size || q.failed.size)) {
+        const rid = sRid();
+        q.pend.clear(); q.failed.clear();
+        q.out = { kind: 'add', rid, body: { rid, op: 'add', id, row: sFieldsOf(row) }, names: SALES_OP_FIELDS.slice() };
+        sSend(id);
+        return;
+      }
+      if (!q.pend.size) { if (!q.failed.size) sIdle(id); return; }
+      // A date goes once its box is left (Chrome fires change at every digit).
+      const box = sCellFor(row.id, 'date');
+      if (!force && q.pend.has('date') && box && document.activeElement === box) {
+        box.addEventListener('blur', () => setTimeout(() => sPump(id), 0), { once: true });
+        return;
+      }
+      const names = [...new Set([...q.failed, ...q.pend])];
+      q.pend.clear(); q.failed.clear();
+      const rid = sRid();
+      q.out = { kind: 'set', rid, body: { rid, op: 'set', id, fields: sFieldsOf(row, names) }, names };
+      sSend(id);
+    }
+    function sIdle(id) {
+      const q = _sOps.get(id);
+      if (q && !q.out && !q.pend.size && !q.failed.size && !q.remove && !q.addRefused && !q.timer) _sOps.delete(id);
+      if (_sWantRead && !salesBusy()) sPollSales();
+    }
+    function sPumpAll(force) {
+      [..._sOps.keys()].forEach(id => sPump(id, force));
+    }
+
+    async function sSend(id) {
+      const q = _sOps.get(id);
+      if (!q || !q.out) return;
+      const out = q.out;
+      const r = await sPost(out.body, { keepalive: true });
+      if (q.out !== out) return;
+      if (sRetryable(r)) {
+        const wait = Math.min(500 * Math.pow(2, q.tries++), 30000);
+        setTimeout(() => { if (q.out === out) sSend(id); }, wait);
+        return;
+      }
+      q.tries = 0;
+      q.out = null;
+      if (r.status === 200 && r.body && r.body.ok !== false) sTaken(id, out, r.body);
+      else if (r.status === 409 && r.body && r.body.error === 'Gone') sGoneElsewhere(id, out);
+      else sRefused(id, out, r);
+      sPump(id);
+    }
+
+    // An op answered: its line is as the answer gives it, but for what was
+    // changed here since, or has the cursor.
+    function sTaken(id, out, answer) {
+      const q = _sOps.get(id);
+      _sLanded.set(id, ++_sSeq);
+      if (out.kind === 'remove') {
+        _sGone.set(id, _sSeq);
+        if (_sUnsaved.delete(id)) sRedraw(false);
+        if (out.undo) sNoteUndo(`Deleted ${salesLineLabel(out.row)}.`, [{ id, of: out.rid, row: out.row }]);
+        return;
+      }
+      if (q) q.addRefused = false;
+      if (_sUnsaved.has(id) && q && !q.failed.size) { _sUnsaved.delete(id); sUnmark(id); }
+      const row = sRowById(id);
+      if (row && answer && answer.row && typeof answer.row === 'object') sTakeLine(row, answer.row, q ? q.pend : new Set());
+    }
+
+    // Each box of a line, by field (renderSales marks them).
+    const S_CB = { locationName: 'location', employeeName: 'employee', customerName: 'customer', productName: 'product' };
+    const S_ID_OF = { locationId: 'locationName', employeeId: 'employeeName', customerId: 'customerName', productId: 'productName' };
+    function sCellFor(id, field) {
+      const tr = sTrOf(id);
+      if (!tr) return null;
+      if (S_CB[field]) return tr.querySelector(`.cb[data-field="${S_CB[field]}"] .cb-input`);
+      return tr.querySelector(`[data-f="${field}"]`);
+    }
+    function sTakeLine(row, stored, owed) {
+      const n = normalizeSalesRow(Object.assign({}, stored, { id: row.id }), { fromServer: true });
+      const index = salesRows.indexOf(row);
+      let money = false;
+      SALES_OP_FIELDS.forEach(f => {
+        if (owed.has(f) || String(n[f]) === String(row[f])) return;
+        const cell = sCellFor(row.id, S_ID_OF[f] || f);
+        if (cell && document.activeElement === cell) return;
+        // A form sale's cell owed to a correction (PR 686) is that change's.
+        const e = _saleEdits.get(row.id), t = _saleTyping.get(row.id);
+        if ((e && Object.prototype.hasOwnProperty.call(e.set, f)) || (t && t[f])
+          || (_saleSending && _saleSending.id === row.id && Object.prototype.hasOwnProperty.call(_saleSending.set, f))) return;
+        row[f] = n[f];
+        if (f === 'date') _sRenderOwed = true;
+        if (f === 'tons' || f === 'pricePerTon' || f === 'customerId' || f === 'customerName') money = true;
+        if (cell && !S_ID_OF[f]) cell.value = n[f] === '' ? '' : String(n[f]);
+      });
+      if (money && index >= 0) refreshSalesRowTotals(index);
+      if (_sRenderOwed) sRenderWhenFree();
+    }
+
+    // Removed on another screen: the line goes, and a note says so.
+    function sGoneElsewhere(id, out) {
+      const row = sRowById(id) || out.row;
+      _sOps.delete(id);
+      _sUnsaved.delete(id);
+      _sGone.set(id, ++_sSeq);
+      if (out.kind === 'remove') return;   // gone either way
+      sDropLine(id);
+      sNote(`${salesLineLabel(row)}: this line was removed elsewhere, so the change was not saved.`, { warn: true });
+    }
+    function sDropLine(id) {
+      _sDrop.add(id);
+      const tr = sTrOf(id);
+      // Hidden at once, unless a box of another line has the cursor: then
+      // it goes as the table is drawn, once the cursor leaves (RS-1).
+      if (tr && (!sTyping() || tr.contains(document.activeElement))) tr.style.display = 'none';
+      _sRenderOwed = true;
+      sRenderWhenFree();
+    }
+
+    // Refused: the server's words beside the line, kept until Dismiss.
+    function sRefused(id, out, r) {
+      const q = sQ(id);
+      const words = sWords(r);
+      if (r.status === 409 && r.body && r.body.error === 'Reload') quarryOutOfDate();
+      if (out.kind === 'add') q.addRefused = true;
+      else if (out.kind === 'set') (out.names || []).forEach(f => q.failed.add(f));
+      else if (out.kind === 'remove' && out.row) {
+        // The line stays where it was: back on screen.
+        if (!sRowById(id)) salesRows.unshift(out.row);
+      }
+      _sUnsaved.set(id, words);
+      // Typing in another box: the line is marked now, and its words drawn
+      // beside it once the cursor leaves the table (RS-1).
+      const tr = sTrOf(id);
+      if (tr && sTyping()) tr.classList.add('op-unsaved');
+      sRedraw(false);
+    }
+    function sUnmark(id) {
+      const tr = sTrOf(id);
+      if (!tr) return;
+      tr.classList.remove('op-unsaved');
+      const next = tr.nextElementSibling;
+      if (next && next.classList.contains('op-note-row')) next.remove();
+    }
+    // Dismiss: the line as the server has it (gone, where it was never added).
+    function salesDismiss(index) {
+      const row = salesRows[index];
+      if (!row) return;
+      _sUnsaved.delete(row.id);
+      const q = _sOps.get(row.id);
+      if (q && !q.out) _sOps.delete(row.id);
+      else if (q) { q.failed.clear(); q.addRefused = false; }
+      refreshSales();
+    }
+
+    // Notes over the foot of the window, never above the table, so the
+    // table does not move as one comes or goes (RS-3). One with an Undo goes
+    // after 30 seconds.
+    function sNote(text, opts = {}) {
+      const box = document.getElementById('salesNotes');
+      if (!box) return null;
+      const el = document.createElement('div');
+      el.className = 'sales-note' + (opts.warn ? ' is-warn' : '');
+      const span = document.createElement('span');
+      span.className = 'sales-note-text';
+      span.textContent = text;
+      el.appendChild(span);
+      if (opts.undo) {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'sales-undo'; b.textContent = 'Undo';
+        b.onclick = () => { el.remove(); opts.undo(); };
+        el.appendChild(b);
+      }
+      const x = document.createElement('button');
+      x.type = 'button'; x.className = 'sales-note-close'; x.textContent = '✕';
+      x.title = 'Close this note'; x.setAttribute('aria-label', 'Close this note');
+      x.onclick = () => el.remove();
+      el.appendChild(x);
+      box.appendChild(el);
+      if (opts.ms) setTimeout(() => el.remove(), opts.ms);
+      return el;
+    }
+    // Placed at the foot of the part of the page on screen, left, clear of
+    // the Mathis button: a phone can lay the page out wider and taller than
+    // its screen (the foot of the layout then below the screen), and a
+    // pinch-zoom moves the part on screen (visualViewport).
+    function sPlaceNotes() {
+      const box = document.getElementById('salesNotes');
+      if (!box || !box.firstElementChild) return;
+      const vv = window.visualViewport;
+      const w = vv ? vv.width : window.innerWidth;
+      const h = vv ? vv.height : window.innerHeight;
+      box.style.width = Math.max(200, Math.min(480, w - 96)) + 'px';
+      box.style.left = ((vv ? vv.offsetLeft : 0) + 12) + 'px';
+      box.style.top = Math.max(0, (vv ? vv.offsetTop : 0) + h - 12 - box.offsetHeight) + 'px';
+      box.style.bottom = 'auto';
+    }
+    try {
+      new MutationObserver(sPlaceNotes).observe(document.getElementById('salesNotes'), { childList: true });
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', sPlaceNotes);
+        window.visualViewport.addEventListener('scroll', sPlaceNotes);
+      }
+      window.addEventListener('scroll', sPlaceNotes, { passive: true });
+      window.addEventListener('resize', sPlaceNotes);
+    } catch (_) { /* the CSS alone puts them at the foot of the window */ }
+    // The 30-second Undo of a ✕ or of Delete N Rows: puts the lines back in
+    // one step (a restore naming each one's remove), all or none.
+    function sNoteUndo(text, lines) {
+      sNote(text, { ms: SALES_UNDO_MS, undo: () => salesUndoRemove(lines) });
+    }
+    async function salesUndoRemove(lines) {
+      const one = lines.length === 1;
+      const rid = sRid();
+      const body = one
+        ? { rid, op: 'restore', id: lines[0].id, of: lines[0].of }
+        : { rid, ops: lines.map(l => ({ op: 'restore', id: l.id, of: l.of })) };
+      const r = await sPostRetry(body);
+      if (r.status !== 200 || !r.body || r.body.ok === false) {
+        sNote(`Not put back: ${sWords(r)}`, { warn: true });
+        return;
+      }
+      const answers = one ? [r.body] : (Array.isArray(r.body.results) ? r.body.results : []);
+      answers.forEach((a, i) => {
+        const id = (a && a.id) || lines[i].id;
+        const back = normalizeSalesRow(Object.assign({}, lines[i].row || {}, (a && a.row) || {}, { id }), { fromServer: true });
+        _sGone.delete(id);
+        _sLanded.set(id, ++_sSeq);
+        _sDrop.delete(id);
+        if (!sRowById(id)) salesRows.unshift(back);
+      });
+      sRedraw(true);
+      sNote(one ? `${salesLineLabel(lines[0].row)} is back.` : `${lines.length} lines are back.`, { ms: 6000 });
+    }
+
+    // Every op sent now, and answered (or given up on after `ms`).
+    async function sSettle(ms = 15000) {
+      sPumpAll();
+      const end = Date.now() + ms;
+      while (Date.now() < end && [..._sOps.values()].some(q => q.out || q.remove || (q.pend.size && !q.addRefused))) {
+        sPumpAll();
+        await new Promise(done => setTimeout(done, 60));
+      }
+    }
+
+    // A read of the list laid over what this page still owes.
+    function salesMerge(fresh, since) {
+      const local = new Map(salesRows.map(r => [r.id, r]));
+      const seen = new Set();
+      const out = [];
+      fresh.forEach(f => {
+        if (!f.id) { out.push(f); return; }
+        seen.add(f.id);
+        const q = _sOps.get(f.id);
+        if (_sDrop.has(f.id) || (_sGone.has(f.id) && _sGone.get(f.id) > since)) return;
+        if (q && (q.remove || (q.out && q.out.kind === 'remove'))) return;
+        const l = local.get(f.id);
+        if (l && (_sUnsaved.has(f.id) || (_sLanded.has(f.id) && _sLanded.get(f.id) > since))) { out.push(l); return; }
+        if (l && q) {
+          const owed = new Set([...q.pend, ...q.failed, ...((q.out && q.out.names) || [])]);
+          owed.forEach(k => { f[k] = l[k]; });
+        }
+        out.push(f);
+      });
+      const kept = salesRows.filter(l => l.id && !seen.has(l.id) && !_sDrop.has(l.id) && (() => {
+        const q = _sOps.get(l.id);
+        return (q && ((q.out && q.out.kind === 'add') || q.addRefused)) || _sUnsaved.has(l.id)
+          || (_sLanded.has(l.id) && _sLanded.get(l.id) > since && !_sGone.has(l.id));
+      })());
+      _sDrop.clear();
+      return kept.concat(out);
+    }
+
+    // The table drawn again with the cursor where it was: the same cell of
+    // the same line, wherever that line now sits. The line is the one the
+    // focused row names by its id: salesRows may have moved already, so the
+    // line now at the row's old index can be another (RS-1). The caret goes
+    // back where it was (a number box's to its end, as far as Chrome lets a
+    // page put it), and a name half-typed into a box stays in the box drawn
+    // in its place, open, and is not saved.
+    function salesRenderKeeping(render) {
+      const tbody = document.getElementById('salesTbody');
+      const at = document.activeElement;
+      const tr = at && tbody && tbody.contains(at) ? at.closest('tr[data-row][data-id]') : null;
+      const td = tr && at.closest('td');
+      let caret = null;
+      try { if (at && at.selectionStart != null) caret = [at.selectionStart, at.selectionEnd]; } catch (_) { caret = null; }
+      const spot = td ? {
+        id: tr.dataset.id, cell: td.cellIndex, value: at.value, caret,
+        typing: at.classList.contains('cb-input') && _cbState.has(at), number: at.type === 'number',
+      } : null;
+      render();
+      if (!spot || !tbody) return;
+      const back = sTrOf(spot.id);
+      const cell = back && back.cells[spot.cell];
+      const target = cell && cell.querySelector('input, select, button');
+      if (!target) return;
+      target.focus();
+      if (spot.typing && target.classList.contains('cb-input')) {
+        target.value = spot.value;
+        cbOnInput(target);
+      }
+      try {
+        if (spot.caret && target.setSelectionRange) target.setSelectionRange(spot.caret[0], spot.caret[1]);
+        else if (spot.number && target.type === 'number') { const v = target.value; target.value = ''; target.value = v; }
+      } catch (_) { /* a box that takes no caret */ }
+    }
+    // Drawn once the cursor has left the table.
+    function sRenderWhenFree() {
+      const tbody = document.getElementById('salesTbody');
+      if (tbody && tbody.contains(document.activeElement)) return;
+      if (!_sRenderOwed) return;
+      _sRenderOwed = false;
+      const filters = _sFiltersOwed;
+      _sFiltersOwed = false;
+      salesRenderKeeping(() => renderSales(!filters));
+    }
+
+    function salesTabShowing() {
+      const p = document.getElementById('tab-sales');
+      return !!p && p.classList.contains('active');
+    }
+    function salesBusy() {
+      const tbody = document.getElementById('salesTbody');
+      if (tbody && tbody.contains(document.activeElement)) return true;
+      if (_sMulti || (typeof msOpenId !== 'undefined' && msOpenId)) return true;
+      for (const q of _sOps.values()) if (q.out || q.remove || q.pend.size || q.timer) return true;
+      return Boolean(_saleSending || _saleEdits.size || _saleTyping.size);
+    }
+    function sPollSales() {
+      if (!salesLoaded || !salesTabShowing() || document.visibilityState !== 'visible') return;
+      if (salesBusy()) { _sWantRead = true; return; }
+      _sWantRead = false;
+      refreshSales({ quiet: true });
+    }
+    setInterval(sPollSales, SALES_POLL_MS);
+    window.addEventListener('focus', sPollSales);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') sPollSales(); else sPumpAll(true);
+    });
+    // The cursor leaving the table: what was typed goes now, and a line
+    // re-dated by an answer, or a read held back, follows.
+    document.getElementById('salesTbody').addEventListener('focusout', () => setTimeout(() => {
+      const tbody = document.getElementById('salesTbody');
+      if (tbody && tbody.contains(document.activeElement)) return;
+      sPumpAll();
+      sRenderWhenFree();
+      if (_sWantRead) sPollSales();
+    }, 0));
+    // A Mathis card that changed Sales Tracking, in this tab or another of
+    // this browser ({ kind: 'quarry-sales-lines' } on the channel, sent by
+    // mathis.js's Sales card): read again, as the minute's read does.
+    // (The kind joins FCT_RECORDS_LISTENS, the list the panel tells the
+    // server this page reads again, with 7B-3's Sales cards: the server knows
+    // each kind a page names there.)
+    try {
+      if (typeof BroadcastChannel === 'function') {
+        new BroadcastChannel('fct-records').addEventListener('message', ev => {
+          const d = ev && ev.data;
+          if (!d || typeof d !== 'object' || d.kind !== 'quarry-sales-lines') return;
+          _sWantRead = true;
+          sPollSales();
+        });
+      }
+    } catch (_) { /* no channel in this browser: the minute's read picks it up */ }
+
+    // The page is going away: every change owed goes now, as keepalive.
+    function salesFlushOnUnload() {
+      try { sPumpAll(true); } catch (_) { /* best effort */ }
+    }
+    window.addEventListener('pagehide', salesFlushOnUnload);
+
     function addSalesRow() {
       if (!salesLoaded) return;
-      salesRows.unshift(normalizeSalesRow({ date: todayIso() }));
-      scheduleSalesSave();
+      const row = normalizeSalesRow({ date: todayIso() });
+      salesRows.unshift(row);
+      const q = sQ(row.id);
+      const rid = sRid();
+      q.out = { kind: 'add', rid, body: { rid, op: 'add', id: row.id, row: sFieldsOf(row) }, names: SALES_OP_FIELDS.slice() };
+      sSend(row.id);
       renderSales();
     }
 
+    // The ✕ on a line typed in here: removed on the server with a remove op,
+    // after whatever of it is still on its way; an Undo link for 30 seconds.
+    // A line never added (its add refused) just goes.
     function deleteSalesRow(index) {
       if (!salesLoaded) return;
-      if (!salesRows[index]) return;
-      // Belt and braces: an injected row spliced out here would be restored by
-      // the server on the next save, so the grid would show it gone and then
-      // bring it back. deleteSubmittedSale is the way out for those.
+      if (!salesRows[index] || !salesRows[index].id) return;
+      // Belt and braces: a form sale goes with its submission
+      // (deleteSubmittedSale), and Payroll's lines are not on this tab.
       if (isInjectedRow(salesRows[index])) return;
+      const row = salesRows[index];
+      const q = sQ(row.id);
+      clearTimeout(q.timer); q.timer = null;
+      q.pend.clear(); q.failed.clear();
       salesRows.splice(index, 1);
-      scheduleSalesSave();
+      if (q.addRefused && !q.out) {
+        _sOps.delete(row.id);
+        _sUnsaved.delete(row.id);
+      } else {
+        _sUnsaved.delete(row.id);
+        q.addRefused = false;
+        q.remove = { rid: sRid(), row: Object.assign({}, row), undo: true };
+        sPump(row.id);
+      }
       renderSales();
     }
+    /* ══ SALES OPS: end ═════════════════════════════════════════════════════ */
 
     // Take a submitted sale back out — from this grid AND from the scale
     // house's list, in one call, because the two have to agree. Deleting it
@@ -5532,7 +6384,7 @@
       _saleEdits.delete(row.id);
       _saleTyping.delete(row.id);
       try {
-        const res = await fetch('/api/quarry-sales-submissions?id=' + encodeURIComponent(subId), {
+        const res = await qFetch('/api/quarry-sales-submissions?id=' + encodeURIComponent(subId), {
           method: 'DELETE',
           headers: { Authorization: `Bearer ${token}` },
         });
@@ -5552,7 +6404,8 @@
     function updateSalesCell(index, field, value, box) {
       if (!salesLoaded || !salesRows[index]) return;
       salesRows[index][field] = value;
-      scheduleSalesSave();
+      // A pick (payment) goes at once; a date once its box is left (sPump).
+      salesChange(salesRows[index], [field], field !== 'date');
       // Re-dated: the row may leave the Year / Month filters, and it moves in
       // date order. Filter menus are left as they are (true) — rebuilding them
       // drops a selection no row carries any more, which would turn "the
@@ -5576,7 +6429,7 @@
       const listItem = (quarryLists[listKey] || []).find(it => String(it.id) === String(id));
       salesRows[index][idField] = id;
       salesRows[index][nameField] = listItem ? listItem.name : name;
-      scheduleSalesSave();
+      salesChange(salesRows[index], [idField, nameField], true);
     }
 
     function updateSalesNumber(index, field, raw) {
@@ -5584,9 +6437,10 @@
       const s = String(raw).trim();
       salesRows[index][field] = s === '' ? '' : Number(s);
       // Live-update the total cell + summary without a full re-render so the
-      // caret stays in the input the user is typing in.
+      // caret stays in the input the user is typing in. Sent 800 ms after the
+      // last keystroke, or when the cursor leaves the table (SALES OPS).
       refreshSalesRowTotals(index);
-      scheduleSalesSave();
+      salesChange(salesRows[index], [field], false);
     }
 
     // Repaint a row's computed cells (tax + total) in place. Used instead of a
@@ -5596,20 +6450,24 @@
       const row = salesRows[index];
       if (!row) return;
       const total = rowTotal(row);
-      const totalEl = document.getElementById('sales-total-' + index);
+      // Found by the line's id: its place in salesRows can move while the
+      // table waits to be drawn again (RS-1).
+      const tr = sTrOf(row.id);
+      const cellOf = k => (tr ? tr.querySelector(`[id^="sales-${k}-"]`) : null);
+      const totalEl = cellOf('total');
       if (totalEl) {
         totalEl.textContent = formatMoney(total);
         totalEl.classList.toggle('is-zero', !total);
       }
       const rate = rowTaxRate(row);
       const tax = rate ? total * rate / 100 : 0;
-      const taxEl = document.getElementById('sales-tax-' + index);
+      const taxEl = cellOf('tax');
       if (taxEl) {
         taxEl.textContent = rate ? formatMoney(tax) : '—';
         taxEl.classList.toggle('is-zero', !tax);
         taxEl.title = salesTaxTitle(row);
       }
-      const dueEl = document.getElementById('sales-due-' + index);
+      const dueEl = cellOf('due');
       if (dueEl) {
         dueEl.textContent = formatMoney(total + tax);
         dueEl.classList.toggle('is-zero', !(total + tax));
@@ -5667,7 +6525,7 @@
     }
 
     async function fetchCrush() {
-      const res = await fetch(`/api/data/${QUARRY_CRUSH_KEY}`, {
+      const res = await qFetch(`/api/data/${QUARRY_CRUSH_KEY}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`GET ${QUARRY_CRUSH_KEY} → ${res.status}`);
@@ -5685,7 +6543,7 @@
         body: payBody(QUARRY_CRUSH_KEY, value),
       };
       if (opts.keepalive) init.keepalive = true;
-      const res = await fetch(`/api/data/${QUARRY_CRUSH_KEY}`, init);
+      const res = await qFetch(`/api/data/${QUARRY_CRUSH_KEY}`, init);
       if (!res.ok) {
         if (res.status === 409) {
           let detail = 'The server refused this save to prevent accidental data loss.';
@@ -6251,7 +7109,7 @@
     }
 
     async function fetchDaily() {
-      const res = await fetch(`/api/data/${QUARRY_DAILY_KEY}`, {
+      const res = await qFetch(`/api/data/${QUARRY_DAILY_KEY}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`GET ${QUARRY_DAILY_KEY} → ${res.status}`);
@@ -6269,7 +7127,7 @@
         body: payBody(QUARRY_DAILY_KEY, value),
       };
       if (opts.keepalive) init.keepalive = true;
-      const res = await fetch(`/api/data/${QUARRY_DAILY_KEY}`, init);
+      const res = await qFetch(`/api/data/${QUARRY_DAILY_KEY}`, init);
       if (!res.ok) {
         if (res.status === 409) {
           let detail = 'The server refused this save to prevent accidental data loss.';
@@ -6319,10 +7177,9 @@
           putLists(quarryLists, { keepalive: true }).catch(() => {});
           savePending = null;
         }
-        if (salesSavePending || salesSaveInFlight) {
-          putSales(salesRows.map(r => ({ ...r })), { keepalive: true }).catch(() => {});
-          salesSavePending = null;
-        }
+        // Sales Tracking: every line change owed, one op each (SALES OPS),
+        // never the whole list.
+        salesFlushOnUnload();
         flushSaleEditsOnUnload();
         if (crushSavePending || crushSaveInFlight) {
           putCrush(crushRows.map(r => ({ ...r })), { keepalive: true }).catch(() => {});
@@ -6677,7 +7534,7 @@
           rows:      () => salesRows,
           push:      (r) => salesRows.push(r),
           normalize: (o) => normalizeSalesRow(o),
-          save:      () => scheduleSalesSave(),
+          // Imported in one step on the server (confirmBulkSales).
           render:    () => renderSales(),
         },
       },
@@ -7071,8 +7928,11 @@
       }
       bulkMatchExisting(cfg, parsed, colIdx);
 
-      bulkParsed[key] = { parsed };
+      bulkParsed[key] = { parsed, colIdx };
       renderBulkPreview(key);
+      // Sales: which of the file's Row IDs were deleted before (they come
+      // back as new lines), said in the preview once the server answers.
+      if (key === 'sales') bulkCheckRemoved(key);
     }
 
     // "Price / Ton — → 27", for an update's status cell.
@@ -7154,10 +8014,13 @@
           const full = p.ignored ? `${text} · ${p.ignored}` : text;
           status = `<td class="status upd" title="${escapeHtml(full)}">${escapeHtml(full)}</td>`;
         } else if (p.blanks.length) {
-          status = `<td class="status ok" title="Imported with these cells blank, as the grid keeps them">OK <span class="blank-note">· no ${escapeHtml(p.blanks.join(', '))}</span></td>`;
+          status = `<td class="status ok" title="Imported with these cells blank, as the grid keeps them">OK <span class="blank-note">· no ${escapeHtml(p.blanks.join(', '))}</span>${p.deletedEarlier ? ' <span class="removed-note">· deleted earlier — will be added as a new line</span>' : ''}</td>`;
+        } else if (p.deletedEarlier) {
+          status = `<td class="status ok" title="This Row ID was deleted from ${escapeHtml(cfg.title)} before, so the line is added again under a new Row ID.">OK <span class="removed-note">· deleted earlier — will be added as a new line</span></td>`;
         } else {
           status = `<td class="status ok">OK</td>`;
         }
+        if (p.rechecked) cls = (cls ? cls + ' ' : '') + 'rechecked';
         const cells = cfg.fields.map(f => {
           const v = p[f.name];
           if (bulkPayField(f)) return `<td>${payHiddenHtml()}</td>`;
@@ -7167,7 +8030,8 @@
         return `<tr class="${cls}"><td>${p.rowNum}</td>${cells}${status}</tr>`;
       }).join('');
 
-      result.innerHTML = summary + `
+      const recheck = data.recheck ? `<div class="bulk-recheck" role="alert">${escapeHtml(data.recheck)}</div>` : '';
+      result.innerHTML = recheck + summary + `
         <div class="bulk-preview-wrap">
           <table class="bulk-preview">
             <thead><tr>${headRow}</tr></thead>
@@ -7183,7 +8047,199 @@
         : `Update ${rowsWord(updCount)}`;
     }
 
+    // ── Sales Tracking's Bulk Upload, in one step on the server (SALES OPS) ──
+    // What each line of the preview does, in a few words, so the preview
+    // shown and one worked out again on a fresh read can be compared.
+    function bulkPlanSig(p) {
+      return JSON.stringify([p.rowNum, p.errors.length ? 'bad' : p.action, p.match ? String(p.match.id) : '',
+        p.keepId || '', p.deletedEarlier ? 1 : 0,
+        (p.changes || []).map(c => `${c.field}:${bulkCmp(BULK_CONFIGS.sales.fields.find(f => f.name === c.field) || {}, c.to)}`).join('|')]);
+    }
+    function bulkFreshCopy(p) {
+      const o = Object.assign({}, p);
+      ['match', 'changes', 'ignored', 'why', 'keepId', 'deletedEarlier', 'rechecked'].forEach(k => { delete o[k]; });
+      o.action = 'new'; o.duplicate = false;
+      return o;
+    }
+    // A new line's Row ID that was deleted from the list before (a ✕, Delete
+    // N Rows, Mathis, another login, days ago) comes back under a fresh id:
+    // the server keeps a deleted line deleted. The preview says so.
+    async function bulkMarkRemoved(parsed) {
+      const ask = [...new Set(parsed.filter(p => !p.errors.length && p.action === 'new' && p.keepId).map(p => p.keepId))];
+      if (!ask.length) return true;
+      const removed = new Set();
+      for (let at = 0; at < ask.length; at += 2000) {
+        const r = await sPostRetry({ op: 'which-removed', ids: ask.slice(at, at + 2000) });
+        if (r.status !== 200 || !r.body || !Array.isArray(r.body.removed)) return false;
+        r.body.removed.forEach(id => removed.add(String(id)));
+      }
+      parsed.forEach(p => {
+        if (p.action === 'new' && p.keepId && removed.has(p.keepId)) { p.keepId = null; p.deletedEarlier = true; }
+      });
+      return true;
+    }
+    // Asked as the file is read: the preview then says it before Import.
+    async function bulkCheckRemoved(key) {
+      const data = bulkParsed[key];
+      if (key !== 'sales' || !data) return;
+      const before = data.parsed.map(bulkPlanSig).join('\n');
+      const ok = await bulkMarkRemoved(data.parsed);
+      if (bulkParsed[key] !== data || !ok) return;
+      if (data.parsed.map(bulkPlanSig).join('\n') !== before) renderBulkPreview(key);
+    }
+
+    async function confirmBulkSales() {
+      const key = 'sales';
+      const cfg = BULK_CONFIGS.sales;
+      const data = bulkParsed[key];
+      if (!data || !cfg.state.isLoaded() || _sMulti) return;
+      const autoCreate = document.getElementById(bulkAutoCreateId(key))?.checked !== false;
+      const btn = document.getElementById(bulkConfirmId(key));
+      const btnText = btn ? btn.textContent : '';
+      _sMulti = true;
+      if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
+      let keepOpen = true;
+      try {
+        await sSettle();
+        // Worked out again on the list as it is now (a line added since that
+        // equals one in the file is a duplicate now; an update whose line was
+        // deleted since is a new line, or says why not).
+        let read;
+        try { read = await fetchSalesRead(); }
+        catch (err) { alert('Sales Tracking could not be read again, so nothing was imported. Please check your connection and try again.'); return; }
+        const shown = data.parsed.map(bulkPlanSig);
+        const parsed = data.parsed.map(bulkFreshCopy);
+        const onRead = Object.assign({}, cfg, { state: Object.assign({}, cfg.state, { rows: () => read.rows }) });
+        bulkMatchExisting(onRead, parsed, data.colIdx || {});
+        if (!(await bulkMarkRemoved(parsed))) { alert('The server could not say which lines were deleted before, so nothing was imported. Try again in a moment.'); return; }
+        const now = parsed.map(bulkPlanSig);
+        const differ = now.filter((sig, i) => sig !== shown[i]).length;
+        if (differ) {
+          parsed.forEach((p, i) => { if (now[i] !== shown[i]) p.rechecked = true; });
+          bulkParsed[key] = Object.assign({}, data, { parsed, recheck:
+            `Sales Tracking changed since this preview was drawn: ${differ} line${differ === 1 ? ' reads' : 's read'} differently now (marked). Check them, then import again.` });
+          renderBulkPreview(key);
+          return;
+        }
+
+        const ok = parsed.filter(r => !r.errors.length);
+        const valid = ok.filter(r => r.action === 'new');
+        const updates = ok.filter(r => r.action === 'update');
+        if (!valid.length && !updates.length) return;
+        // List items the file names that are not on the lists yet: made here,
+        // saved to the lists only once the lines that use them have landed.
+        const made = {};
+        const findItem = (listKey, name) => {
+          const lower = String(name || '').toLowerCase();
+          if (!lower) return null;
+          return (quarryLists[listKey] || []).find(it => String(it.name).trim().toLowerCase() === lower)
+            || (made[listKey] || []).find(it => String(it.name).trim().toLowerCase() === lower) || null;
+        };
+        const ensureItem = (listKey, name) => {
+          if (!name) return null;
+          const found = findItem(listKey, name);
+          if (found || !autoCreate) return found;
+          const item = { id: Date.now() + '-' + Math.random().toString(36).slice(2, 7), name };
+          if (listKey === 'employees') item.rate = null;
+          (made[listKey] = made[listKey] || []).push(item);
+          return item;
+        };
+        const write = (target, fields, p, uses) => {
+          cfg.fields.forEach(f => {
+            if (!fields.has(f.name)) return;
+            if (f.type === 'list') {
+              const item = ensureItem(f.list, p[f.name]);
+              if (item && (made[f.list] || []).includes(item)) uses.push([f.list, item]);
+              target[f.idKey] = item ? item.id : '';
+              target[f.nameKey] = item ? item.name : (p[f.name] || '');
+            } else {
+              const v = p[f.name];
+              target[f.outKey] = v === undefined ? '' : v;
+            }
+          });
+        };
+        const all = new Set(cfg.fields.map(f => f.name));
+        const ops = [];      // { op, uses: [[listKey, item]] }
+        valid.forEach(p => {
+          const out = {}, uses = [];
+          write(out, all, p, uses);
+          const row = normalizeSalesRow(Object.assign(out, p.keepId ? { id: p.keepId } : {}));
+          ops.push({ op: { op: 'add', id: row.id, row: sFieldsOf(row) }, uses });
+        });
+        updates.forEach(p => {
+          const out = {}, uses = [];
+          const names = new Set(p.changes.map(c => c.field));
+          write(out, names, p, uses);
+          const row = normalizeSalesRow(Object.assign({}, p.match, out), { fromServer: true });
+          const keys = [];
+          cfg.fields.forEach(f => {
+            if (!names.has(f.name)) return;
+            if (f.type === 'list') keys.push(f.idKey, f.nameKey); else keys.push(f.outKey);
+          });
+          ops.push({ op: { op: 'set', id: String(p.match.id), fields: sFieldsOf(row, keys) }, uses });
+        });
+
+        // In parts of at most 2000 lines (each part all or nothing).
+        const parts = [];
+        for (let at = 0; at < ops.length; at += 2000) parts.push(ops.slice(at, at + 2000));
+        const landed = [];
+        let refusal = null;
+        for (const part of parts) {
+          const r = await sPostRetry({ rid: sRid(), read: read.version || undefined, ops: part.map(o => o.op) });
+          if (r.status === 200 && r.body && r.body.ok !== false) {
+            const results = Array.isArray(r.body.results) ? r.body.results : [];
+            part.forEach((o, i) => landed.push({ o, row: results[i] && results[i].row }));
+          } else { refusal = r; break; }
+        }
+        // The list names the lines that landed use, and only those.
+        const keep = new Map();
+        landed.forEach(({ o }) => o.uses.forEach(([listKey, item]) => keep.set(item, listKey)));
+        if (keep.size) {
+          keep.forEach((listKey, item) => { (quarryLists[listKey] = quarryLists[listKey] || []).push(item); });
+          scheduleSave();
+        }
+        landed.forEach(({ o, row }) => {
+          const id = String(o.op.id);
+          _sLanded.set(id, ++_sSeq);
+          const line = normalizeSalesRow(Object.assign({ id }, o.op.row || {}, row || {}, { id }), { fromServer: true });
+          const here = sRowById(id);
+          if (here) Object.assign(here, o.op.op === 'set' ? sFieldsOf(line, Object.keys(o.op.fields)) : line);
+          else if (o.op.op === 'add') salesRows.push(line);
+        });
+        if (landed.length) renderSales();
+        if (refusal) {
+          if (refusal.status === 409 && refusal.body && refusal.body.error === 'Conflict' && !landed.length) {
+            alert(`${sWords(refusal)}\n\nThe preview is worked out again on the list as it is now; check it, then import again.`);
+            bulkParsed[key] = Object.assign({}, data, { parsed: data.parsed.map(bulkFreshCopy) });
+            const again = bulkParsed[key];
+            try {
+              const fresh = await fetchSalesRead();
+              bulkMatchExisting(Object.assign({}, cfg, { state: Object.assign({}, cfg.state, { rows: () => fresh.rows }) }), again.parsed, again.colIdx || {});
+              await bulkMarkRemoved(again.parsed);
+            } catch (_) { /* shown as it stands; Import reads again anyway */ }
+            renderBulkPreview(key);
+            return;
+          }
+          if (refusal.status === 409 && refusal.body && refusal.body.error === 'Reload') quarryOutOfDate();
+          alert((landed.length ? `${landed.length} of ${ops.length} lines were imported; the rest were not:\n\n` : 'Nothing was imported: ') + sWords(refusal));
+          if (landed.length) { keepOpen = false; closeBulk(key); }
+          await refreshSales();
+          return;
+        }
+        keepOpen = false;
+        closeBulk(key);
+        await refreshSales();
+      } finally {
+        _sMulti = false;
+        if (btn && keepOpen && bulkParsed[key]) {
+          btn.textContent = btnText;
+          renderBulkPreview(key);
+        }
+      }
+    }
+
     function confirmBulk(key) {
+      if (key === 'sales') return confirmBulkSales();
       const cfg = BULK_CONFIGS[key];
       if (!bulkParsed[key] || !cfg.state.isLoaded()) return;
       const autoCreate = document.getElementById(bulkAutoCreateId(key))?.checked !== false;
@@ -7793,7 +8849,7 @@
     }
 
     async function fetchMonthlyFixed() {
-      const res = await fetch(`/api/data/${QUARRY_MONTHLY_FIXED_KEY}`, {
+      const res = await qFetch(`/api/data/${QUARRY_MONTHLY_FIXED_KEY}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`GET ${QUARRY_MONTHLY_FIXED_KEY} → ${res.status}`);
@@ -7807,10 +8863,10 @@
         body: JSON.stringify({ value }),
       };
       if (opts.keepalive) init.keepalive = true;
-      const res = await fetch(`/api/data/${QUARRY_MONTHLY_FIXED_KEY}`, init);
+      const res = await qFetch(`/api/data/${QUARRY_MONTHLY_FIXED_KEY}`, init);
       if (!res.ok) {
         const text = await res.text().catch(() => '');
-        throw new Error(`PUT ${QUARRY_MONTHLY_FIXED_KEY} → ${res.status} ${text}`);
+        throw quarrySaveError(QUARRY_MONTHLY_FIXED_KEY, res.status, text);
       }
     }
     // Coalesces rapid edits into a single in-flight PUT (mirrors lists save).
@@ -7828,7 +8884,7 @@
           await putMonthlyFixed(snapshot);
         } catch (err) {
           console.error('[quarry] monthly fixed save failed:', err);
-          alert('Could not save fixed costs — please check your connection and try again.');
+          alert(quarrySaveWords(err, 'Could not save fixed costs — please check your connection and try again.'));
         } finally {
           monthlyFixedSaveInFlight = false;
         }
@@ -7965,7 +9021,7 @@
       return out;
     }
     async function fetchRoyalty() {
-      const res = await fetch(`/api/data/${QUARRY_ROYALTY_KEY}`, {
+      const res = await qFetch(`/api/data/${QUARRY_ROYALTY_KEY}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`GET ${QUARRY_ROYALTY_KEY} → ${res.status}`);
@@ -7979,10 +9035,10 @@
         body: JSON.stringify({ value }),
       };
       if (opts.keepalive) init.keepalive = true;
-      const res = await fetch(`/api/data/${QUARRY_ROYALTY_KEY}`, init);
+      const res = await qFetch(`/api/data/${QUARRY_ROYALTY_KEY}`, init);
       if (!res.ok) {
         const text = await res.text().catch(() => '');
-        throw new Error(`PUT ${QUARRY_ROYALTY_KEY} → ${res.status} ${text}`);
+        throw quarrySaveError(QUARRY_ROYALTY_KEY, res.status, text);
       }
     }
     function scheduleRoyaltySave() {
@@ -7999,7 +9055,7 @@
           await putRoyalty(snapshot);
         } catch (err) {
           console.error('[quarry] royalty save failed:', err);
-          alert('Could not save royalty rate — please check your connection and try again.');
+          alert(quarrySaveWords(err, 'Could not save royalty rate — please check your connection and try again.'));
         } finally {
           royaltySaveInFlight = false;
         }
@@ -8096,7 +9152,7 @@
       return out;
     }
     async function fetchLossPct() {
-      const res = await fetch(`/api/data/${QUARRY_LOSS_PCT_KEY}`, {
+      const res = await qFetch(`/api/data/${QUARRY_LOSS_PCT_KEY}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`GET ${QUARRY_LOSS_PCT_KEY} → ${res.status}`);
@@ -8110,10 +9166,10 @@
         body: JSON.stringify({ value }),
       };
       if (opts.keepalive) init.keepalive = true;
-      const res = await fetch(`/api/data/${QUARRY_LOSS_PCT_KEY}`, init);
+      const res = await qFetch(`/api/data/${QUARRY_LOSS_PCT_KEY}`, init);
       if (!res.ok) {
         const text = await res.text().catch(() => '');
-        throw new Error(`PUT ${QUARRY_LOSS_PCT_KEY} → ${res.status} ${text}`);
+        throw quarrySaveError(QUARRY_LOSS_PCT_KEY, res.status, text);
       }
     }
     function scheduleLossPctSave() {
@@ -8130,7 +9186,7 @@
           await putLossPct(snapshot);
         } catch (err) {
           console.error('[quarry] loss % save failed:', err);
-          alert('Could not save the processing-loss % — please check your connection and try again.');
+          alert(quarrySaveWords(err, 'Could not save the processing-loss % — please check your connection and try again.'));
         } finally {
           lossPctSaveInFlight = false;
         }
@@ -8296,7 +9352,7 @@
     }
 
     async function fetchInventory() {
-      const res = await fetch(`/api/data/${QUARRY_INVENTORY_KEY}`, {
+      const res = await qFetch(`/api/data/${QUARRY_INVENTORY_KEY}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`GET ${QUARRY_INVENTORY_KEY} → ${res.status}`);
@@ -8310,10 +9366,10 @@
         body: JSON.stringify({ value }),
       };
       if (opts.keepalive) init.keepalive = true;
-      const res = await fetch(`/api/data/${QUARRY_INVENTORY_KEY}`, init);
+      const res = await qFetch(`/api/data/${QUARRY_INVENTORY_KEY}`, init);
       if (!res.ok) {
         const text = await res.text().catch(() => '');
-        throw new Error(`PUT ${QUARRY_INVENTORY_KEY} → ${res.status} ${text}`);
+        throw quarrySaveError(QUARRY_INVENTORY_KEY, res.status, text);
       }
     }
     function invSnapshot() {
@@ -8337,7 +9393,7 @@
           await putInventory(snapshot);
         } catch (err) {
           console.error('[quarry] inventory save failed:', err);
-          alert('Could not save the inventory changes — please check your connection and try again.');
+          alert(quarrySaveWords(err, 'Could not save the inventory changes — please check your connection and try again.'));
         } finally {
           inventorySaveInFlight = false;
         }
@@ -9513,7 +10569,7 @@ ${sections}
       return out;
     }
     async function fetchBenchmarks() {
-      const res = await fetch(`/api/data/${QUARRY_BENCHMARKS_KEY}`, {
+      const res = await qFetch(`/api/data/${QUARRY_BENCHMARKS_KEY}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`GET ${QUARRY_BENCHMARKS_KEY} → ${res.status}`);
@@ -9528,10 +10584,10 @@ ${sections}
         body: payBody(QUARRY_BENCHMARKS_KEY, value),
       };
       if (opts.keepalive) init.keepalive = true;
-      const res = await fetch(`/api/data/${QUARRY_BENCHMARKS_KEY}`, init);
+      const res = await qFetch(`/api/data/${QUARRY_BENCHMARKS_KEY}`, init);
       if (!res.ok) {
         const text = await res.text().catch(() => '');
-        throw new Error(`PUT ${QUARRY_BENCHMARKS_KEY} → ${res.status} ${text}`);
+        throw quarrySaveError(QUARRY_BENCHMARKS_KEY, res.status, text);
       }
       await notePaySaved(res);
     }
@@ -9549,7 +10605,7 @@ ${sections}
           await putBenchmarks(snapshot);
         } catch (err) {
           console.error('[quarry] benchmarks save failed:', err);
-          alert('Could not save benchmark settings — please check your connection and try again.');
+          alert(quarrySaveWords(err, 'Could not save benchmark settings — please check your connection and try again.'));
         } finally {
           benchmarksSaveInFlight = false;
         }
@@ -12398,7 +13454,7 @@ ${sections}
       return out;
     }
     async function fetchRoyPeriods() {
-      const res = await fetch(`/api/data/${QUARRY_ROY_PERIODS_KEY}`, {
+      const res = await qFetch(`/api/data/${QUARRY_ROY_PERIODS_KEY}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`GET ${QUARRY_ROY_PERIODS_KEY} → ${res.status}`);
@@ -12406,14 +13462,14 @@ ${sections}
       return normalizeRoyPeriods(data.value);
     }
     async function putRoyPeriods(value) {
-      const res = await fetch(`/api/data/${QUARRY_ROY_PERIODS_KEY}`, {
+      const res = await qFetch(`/api/data/${QUARRY_ROY_PERIODS_KEY}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ value }),
       });
       if (!res.ok) {
         const text = await res.text().catch(() => '');
-        throw new Error(`PUT ${QUARRY_ROY_PERIODS_KEY} → ${res.status} ${text}`);
+        throw quarrySaveError(QUARRY_ROY_PERIODS_KEY, res.status, text);
       }
     }
     function scheduleRoyPeriodsSave() {
@@ -12430,7 +13486,7 @@ ${sections}
           await putRoyPeriods(snapshot);
         } catch (err) {
           console.error('[quarry] royalty periods save failed:', err);
-          alert('Could not save the locked month — please check your connection and try again.');
+          alert(quarrySaveWords(err, 'Could not save the locked month — please check your connection and try again.'));
         } finally {
           royPeriodsSaveInFlight = false;
         }
@@ -13035,7 +14091,7 @@ ${sections}
       return out;
     }
     async function fetchStxPeriods() {
-      const res = await fetch(`/api/data/${QUARRY_STX_PERIODS_KEY}`, {
+      const res = await qFetch(`/api/data/${QUARRY_STX_PERIODS_KEY}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`GET ${QUARRY_STX_PERIODS_KEY} → ${res.status}`);
@@ -13043,14 +14099,14 @@ ${sections}
       return normalizeStxPeriods(data.value);
     }
     async function putStxPeriods(value) {
-      const res = await fetch(`/api/data/${QUARRY_STX_PERIODS_KEY}`, {
+      const res = await qFetch(`/api/data/${QUARRY_STX_PERIODS_KEY}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
         body: JSON.stringify({ value }),
       });
       if (!res.ok) {
         const text = await res.text().catch(() => '');
-        throw new Error(`PUT ${QUARRY_STX_PERIODS_KEY} → ${res.status} ${text}`);
+        throw quarrySaveError(QUARRY_STX_PERIODS_KEY, res.status, text);
       }
     }
     function scheduleStxPeriodsSave() {
@@ -13067,7 +14123,7 @@ ${sections}
           await putStxPeriods(snapshot);
         } catch (err) {
           console.error('[quarry] sales tax periods save failed:', err);
-          alert('Could not save the filed period — please check your connection and try again.');
+          alert(quarrySaveWords(err, 'Could not save the filed period — please check your connection and try again.'));
         } finally {
           stxPeriodsSaveInFlight = false;
         }

@@ -3,10 +3,10 @@
  * Quarry Sales Tracking lines changed one line at a time, or several lines
  * all or nothing, each on the version read (7B-1).
  *
- * Dormant in 7B-1: no page and no Mathis kind calls it yet. 7B-2's Quarry
- * page (build 1) saves Sales Tracking this way, and 7B-3's Mathis cards do.
- * Every Quarry page of today sends no build and saves the whole list
- * (PUT /api/data/fct_quarry_sales), as before.
+ * The Quarry page saves Sales Tracking this way from build 1 (7B-2), and
+ * 7B-3's Mathis cards do. A whole save of the list (PUT) is refused from every
+ * page since: one from a page older than build 1 (page-rev.js MIN_QUARRY_REV)
+ * with the reload line, and the page of build 1 never sends one.
  *
  *   POST /api/data/fct_quarry_sales
  *     one line       { rid?, op: 'add' | 'set' | 'remove' | 'restore', id?,
@@ -74,6 +74,9 @@ const SALES_KEY = 'fct_quarry_sales';
 const QUARRY_OP_KEYS = Object.freeze([SALES_KEY]);
 const STORE_OF = Object.freeze({ [SALES_KEY]: IS.QUARRY_SALE });
 const isOpKey = key => QUARRY_OP_KEYS.includes(key);
+// The tab each key is, in the log's words.
+const TAB_NAMES = Object.freeze({ [SALES_KEY]: 'Sales Tracking' });
+const tabName = key => TAB_NAMES[key] || key;
 
 const MATHIS_CALL = Symbol.for('fct.mathis-call');
 const isMathisCall = req => Boolean(req && req[MATHIS_CALL] === true);
@@ -425,11 +428,14 @@ function refusalBody(body) {
 // ── Old tabs ─────────────────────────────────────────────────────────────
 /**
  * A whole save (PUT) of a key changed one line at a time: from a Quarry page
- * below the key's floor (api/lib/page-rev.js MIN_QUARRY_REV), the reload line
- * (409, logged); from a page at build 1 or later, "saved one line at a time"
- * (409, logged: no such page sends one). A page of no build at a key with no
- * floor yet (every page today, 7B-1) takes the old path: false. `value` null
- * and ?force=1 are weighed the same. Answered here; true where it answered.
+ * below the key's floor (api/lib/page-rev.js MIN_QUARRY_REV; Sales Tracking's
+ * is build 1 since 7B-2), the reload line (409, logged): a tab opened before
+ * the one-line page would put its copy back over every change made since.
+ * From a page at build 1 or later, "saved one line at a time" (409, logged:
+ * no such page sends one). A key with no floor takes the old path: false.
+ * `value` null and ?force=1 are weighed the same (an admin cannot force it
+ * through: the fix for an old tab is a reload). Answered here; true where it
+ * answered.
  */
 function refuseWholeSave(req, res, payload, key, what) {
   if (!isOpKey(key)) return false;
@@ -506,7 +512,7 @@ async function handlePost(sql, req, res, payload, key, scopedKey) {
   if (!payload || !hasDivisionAccess(payload, 'quarry')) return res.status(403).json({ error: WORDS.noAccess });
   const co = payload.companyCode;
   // A page below the key's floor never posts (it saves whole); refused as its save is.
-  if (pageRev(req) < minQuarryRevFor(key)) return refuseOldPage(res, req, payload, `a change of ${key}`);
+  if (pageRev(req) < minQuarryRevFor(key)) return refuseOldPage(res, req, payload, `a change of ${tabName(key)}`);
   let body = req && req.body;
   if (typeof body === 'string') { try { body = JSON.parse(body); } catch { body = null; } }
   if (!isObj(body)) return res.status(400).json(invalid('Send one change (an object with its op), or { ops: [...] } for several.').body);
@@ -598,6 +604,6 @@ async function handlePost(sql, req, res, payload, key, scopedKey) {
 }
 
 module.exports = {
-  SALES_KEY, QUARRY_OP_KEYS, isOpKey, MATHIS_MAX_LINES, MAX_OPS, MAX_BODY_BYTES, WORDS,
+  SALES_KEY, QUARRY_OP_KEYS, isOpKey, tabName, MATHIS_MAX_LINES, MAX_OPS, MAX_BODY_BYTES, WORDS,
   readFields, readOp, newLine, needsHeal, heal, forReader, mirrorLines, refuseWholeSave, refusePatch, handlePost,
 };

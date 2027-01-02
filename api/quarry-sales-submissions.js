@@ -428,6 +428,16 @@ async function injectSalesRow(sql, companyCode, sub) {
     return { value: next, lifts: [row.id] };
   });
   await syncForKey(sql, companyCode, QUARRY_SALES_BLOB, done.value, done.version);
+  // The full sync above does nothing once a later write has moved the list
+  // on, and since Sales Tracking saves one line at a time no page save mirrors
+  // the whole list afterwards. So the sale's own row is mirrored by itself,
+  // tied to the row as this write made it (its `_t`): a later change of it is
+  // mirrored by the write that made that change.
+  const written = done.landed && Array.isArray(done.value) ? done.value.find(isMine) : null;
+  if (written) {
+    try { await syncOneQuarrySale(sql, companyCode, written); }
+    catch (err) { console.error('[quarry-sales] mirror of a submitted sale failed:', err.message); }
+  }
   return row;
 }
 
