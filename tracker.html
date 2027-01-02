@@ -17097,6 +17097,7 @@ function _invOpCells(en) {
   set('inv-job-', '$' + fmt(ee + eq + mat));
   const lbs = n(en.bags_produced) * 2000;
   set('inv-lbs-', lbs ? fmt(lbs, 0) : '—');
+  if (typeof _invSummaryRefresh === 'function') _invSummaryRefresh();
 }
 /** Someone is typing in one of the tab's boxes: a draw would take the box out from under them. */
 function _invOpEditing() {
@@ -17106,7 +17107,7 @@ function _invOpEditing() {
 /** The tab drawn again (keeping its scroll): now, or once the cursor leaves its boxes. */
 function _invOpDraw() {
   if (typeof activeTab === 'undefined' || activeTab !== 'inventory') return;
-  if (_invOpEditing()) { _invOpUndrawn = true; return; }
+  if (_invOpEditing()) { _invOpUndrawn = true; if (typeof _invSummaryRefresh === 'function') _invSummaryRefresh(); return; }
   _invOpUndrawn = false;
   if (typeof _drawKeepingScroll === 'function') _drawKeepingScroll('inventory-root', renderInventoryTab); else renderInventoryTab();
 }
@@ -36414,54 +36415,8 @@ async function _procAddSupplierNow(name) {
   throw new Error(`The supplier was not added: ${got.detail || 'the server refused it'}`);
 }
 
-function renderInventoryTab() {
-  const root = document.getElementById('inventory-root');
-  if (!root) return;
-
-  // ── Running inventory summary by rubber type ──
-  const invByType = {};
-  inventoryEntries.forEach(e => {
-    const rt = (e.rubber_type || '').trim() || '(unspecified)';
-    if (!invByType[rt]) invByType[rt] = { produced: 0, used: 0, poundage: 0 };
-    if (e.project_id) {
-      invByType[rt].used += parseFloat(e.bags_produced) || 0;
-    } else {
-      invByType[rt].produced += parseFloat(e.bags_produced)  || 0;
-      invByType[rt].poundage += parseFloat(e.total_poundage) || 0;
-    }
-  });
-
-  const summaryHTML = Object.keys(invByType).length === 0
-    ? `<p style="color:var(--muted);font-size:0.85rem;margin:0">No entries yet — add your first entry below.</p>`
-    : Object.entries(invByType).sort(([a], [b]) => Number(/tote/i.test(a)) - Number(/tote/i.test(b))).map(([rt, v]) => {
-        const inStock    = v.produced - v.used;
-        const stockColor = inStock <= 0 ? 'var(--red)' : inStock < 50 ? 'var(--yellow)' : 'var(--green)';
-        return `<div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:0.9rem 1.1rem;min-width:175px">
-          <div style="font-size:0.7rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.08em;margin-bottom:0.35rem;font-weight:600">${escT(rt)}</div>
-          <div style="font-size:1.55rem;font-weight:700;color:${stockColor};line-height:1">${qfmt(inStock)}</div>
-          <div style="font-size:0.7rem;color:var(--muted);margin-top:0.1rem">bags in stock</div>
-          <div style="display:flex;gap:0.75rem;margin-top:0.5rem;font-size:0.72rem;color:var(--muted)">
-            <span>&#8679; ${qfmt(v.produced)} produced</span>
-            <span>&#8681; ${qfmt(v.used)} used</span>
-          </div>
-          <div style="font-size:0.7rem;color:var(--muted);margin-top:0.2rem">${qfmt(v.poundage)} lbs total</div>
-        </div>`;
-      }).join('');
-
-  // ── Daily entry table helpers ──
-  const th = (label, right) =>
-    `<th style="padding:0.55rem 0.6rem;color:var(--muted);font-size:0.68rem;letter-spacing:0.08em;text-transform:uppercase;border-bottom:1px solid var(--border);white-space:nowrap${right ? ';text-align:right' : ''}">${label}</th>`;
-  const thf = (label, key, right) => {
-    const active = invFilters[key] ? ' active' : '';
-    return `<th style="padding:0.55rem 0.6rem;color:var(--muted);font-size:0.68rem;letter-spacing:0.08em;text-transform:uppercase;border-bottom:1px solid var(--border);white-space:nowrap${right?';text-align:right':''}">
-      ${label} <button class="cfb invfb${active}" data-invf="${key}" title="Filter ${label}">▼</button>
-    </th>`;
-  };
-
-  const hasFilters = Object.keys(invFilters).length > 0 || invSearch;
-  const entries = [...applyINVFilters()].reverse();
-
-  // ── Totals (scoped to filtered entries) ──
+// The Totals row's cells over these entries (the rows the tab shows).
+function _invTotalsCells(entries) {
   let totHours = 0, totEE = 0, totBags = 0, totLbs = 0, totEquipH = 0, totEquip = 0, totMat = 0, totJob = 0;
   entries.forEach(e => {
     const rate = parseFloat(e.rate) || 0, hrs = parseFloat(e.hours) || 0;
@@ -36481,8 +36436,7 @@ function renderInventoryTab() {
     totEquipH += eh;   totEquip += eq;
     totMat    += mat;  totJob   += ee + eq + mat;
   });
-  const totRow = `<tr style="background:#0d1a0d;position:sticky;top:0;z-index:4">
-    <th colspan="3" style="padding:0.3rem 0.6rem;text-align:right;color:#888;font-size:0.72rem;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;border:1px solid var(--border)">Totals</th>
+  return `<th colspan="3" style="padding:0.3rem 0.6rem;text-align:right;color:#888;font-size:0.72rem;font-weight:700;letter-spacing:0.08em;text-transform:uppercase;border:1px solid var(--border)">Totals</th>
     <th colspan="3" style="border:1px solid var(--border);background:var(--bg)"></th>
     <th style="padding:0.3rem 0.6rem;text-align:right;font-size:0.72rem;font-weight:700;color:var(--text);border:1px solid var(--border)">${totHours ? qfmt(totHours) : '—'}</th>
     <th style="padding:0.3rem 0.6rem;text-align:right;font-size:0.72rem;font-weight:700;color:var(--green);border:1px solid var(--border)">${totEE ? '$'+fmt(totEE) : '—'}</th>
@@ -36496,7 +36450,89 @@ function renderInventoryTab() {
     <th colspan="5" style="border:1px solid var(--border);background:var(--bg)"></th>
     <th style="padding:0.3rem 0.6rem;text-align:right;font-size:0.72rem;font-weight:700;color:var(--yellow);border:1px solid var(--border)">${totMat ? '$'+fmt(totMat) : '—'}</th>
     <th style="padding:0.3rem 0.6rem;text-align:right;font-size:0.72rem;font-weight:700;color:var(--green);border:1px solid var(--border)">${totJob ? '$'+fmt(totJob) : '—'}</th>
-    <th style="border:1px solid var(--border);background:var(--bg)"></th>
+    <th style="border:1px solid var(--border);background:var(--bg)"></th>`;
+}
+
+// The Running Inventory cards: every entry by rubber type (bags and pounds).
+function _invSummaryHTML() {
+  const invByType = {};
+  inventoryEntries.forEach(e => {
+    const rt = (e.rubber_type || '').trim() || '(unspecified)';
+    if (!invByType[rt]) invByType[rt] = { produced: 0, used: 0, poundage: 0 };
+    if (e.project_id) {
+      invByType[rt].used += parseFloat(e.bags_produced) || 0;
+    } else {
+      invByType[rt].produced += parseFloat(e.bags_produced)  || 0;
+      invByType[rt].poundage += parseFloat(e.total_poundage) || 0;
+    }
+  });
+
+  return Object.keys(invByType).length === 0
+    ? `<p style="color:var(--muted);font-size:0.85rem;margin:0">No entries yet — add your first entry below.</p>`
+    : Object.entries(invByType).sort(([a], [b]) => Number(/tote/i.test(a)) - Number(/tote/i.test(b))).map(([rt, v]) => {
+        const inStock    = v.produced - v.used;
+        const stockColor = inStock <= 0 ? 'var(--red)' : inStock < 50 ? 'var(--yellow)' : 'var(--green)';
+        return `<div style="background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:0.9rem 1.1rem;min-width:175px">
+          <div style="font-size:0.7rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.08em;margin-bottom:0.35rem;font-weight:600">${escT(rt)}</div>
+          <div style="font-size:1.55rem;font-weight:700;color:${stockColor};line-height:1">${qfmt(inStock)}</div>
+          <div style="font-size:0.7rem;color:var(--muted);margin-top:0.1rem">bags in stock</div>
+          <div style="display:flex;gap:0.75rem;margin-top:0.5rem;font-size:0.72rem;color:var(--muted)">
+            <span>&#8679; ${qfmt(v.produced)} produced</span>
+            <span>&#8681; ${qfmt(v.used)} used</span>
+          </div>
+          <div style="font-size:0.7rem;color:var(--muted);margin-top:0.2rem">${qfmt(v.poundage)} lbs total</div>
+        </div>`;
+      }).join('');
+}
+
+// The ids of the rows the tab last drew (renderInventoryTab): what the Totals add up.
+let _invDrawnIds = new Set();
+/**
+ * The cards, the Totals row and (when open) the Monthly & Annual Breakdown,
+ * worked out again in place from the entries as this page holds them, as a
+ * change is typed or picked, answered or put back. No draw of the tab, so the
+ * box with the cursor, what is typed in it and the scroll stay put; nothing
+ * is sent. The Totals add up the rows the tab shows, newest first as the
+ * draw does (an order-dependent sum can round a cent apart): a change that
+ * takes a row out of a filter leaves it on screen, and counted, until the tab
+ * is next drawn. Level 3 and admin only, as the tab is.
+ */
+function _invSummaryRefresh() {
+  if (typeof activeTab === 'undefined' || activeTab !== 'inventory') return;
+  if (typeof perm !== 'undefined' && perm && perm.canSeeJobCost === false) return;
+  const root = document.getElementById('inventory-root');
+  if (!root) return;
+  const cards = document.getElementById('inv-summary');
+  if (cards) cards.innerHTML = _invSummaryHTML();
+  const tot = document.getElementById('inv-totals');
+  if (tot) tot.innerHTML = _invTotalsCells(inventoryEntries.filter(e => e && _invDrawnIds.has(String(e.id))).reverse());
+  const bd = document.getElementById('inv-breakdown');
+  if (bd && _invBreakdownOpen) bd.innerHTML = _invBreakdownHTML(_invYear);
+}
+
+function renderInventoryTab() {
+  const root = document.getElementById('inventory-root');
+  if (!root) return;
+
+  const summaryHTML = _invSummaryHTML();
+
+  // ── Daily entry table helpers ──
+  const th = (label, right) =>
+    `<th style="padding:0.55rem 0.6rem;color:var(--muted);font-size:0.68rem;letter-spacing:0.08em;text-transform:uppercase;border-bottom:1px solid var(--border);white-space:nowrap${right ? ';text-align:right' : ''}">${label}</th>`;
+  const thf = (label, key, right) => {
+    const active = invFilters[key] ? ' active' : '';
+    return `<th style="padding:0.55rem 0.6rem;color:var(--muted);font-size:0.68rem;letter-spacing:0.08em;text-transform:uppercase;border-bottom:1px solid var(--border);white-space:nowrap${right?';text-align:right':''}">
+      ${label} <button class="cfb invfb${active}" data-invf="${key}" title="Filter ${label}">▼</button>
+    </th>`;
+  };
+
+  const hasFilters = Object.keys(invFilters).length > 0 || invSearch;
+  const entries = [...applyINVFilters()].reverse();
+
+  // ── Totals (scoped to filtered entries: the rows drawn, which _invSummaryRefresh adds up again) ──
+  _invDrawnIds = new Set(entries.map(e => String(e.id)));
+  const totRow = `<tr id="inv-totals" style="background:#0d1a0d;position:sticky;top:0;z-index:4">
+    ${_invTotalsCells(entries)}
   </tr>`;
 
   const bodyHTML = inventoryEntries.length === 0
@@ -36597,7 +36633,7 @@ function renderInventoryTab() {
 
       <div style="margin-bottom:1.5rem">
         <div style="font-size:0.72rem;color:var(--muted);text-transform:uppercase;letter-spacing:0.08em;margin-bottom:0.6rem;font-weight:600">Running Inventory by Rubber Type</div>
-        <div style="display:flex;flex-wrap:wrap;gap:0.75rem">${summaryHTML}</div>
+        <div id="inv-summary" style="display:flex;flex-wrap:wrap;gap:0.75rem">${summaryHTML}</div>
       </div>
 
       <div style="margin-bottom:1.75rem">
@@ -36612,7 +36648,7 @@ function renderInventoryTab() {
           <button onclick="openInvPDFModal(${_invYear})" style="margin-left:0.25rem;background:#1d4ed8;border:none;border-radius:4px;color:#fff;cursor:pointer;padding:0.2rem 0.65rem;font-size:0.75rem;font-weight:600">&#8595; PDF</button>
           ` : ''}
         </div>
-        ${_invBreakdownOpen ? `<div style="overflow-x:auto">${_invBreakdownHTML(_invYear)}</div>` : ''}
+        ${_invBreakdownOpen ? `<div id="inv-breakdown" style="overflow-x:auto">${_invBreakdownHTML(_invYear)}</div>` : ''}
       </div>
 
       <div style="display:flex;align-items:center;gap:0.6rem;margin-bottom:0.6rem">
@@ -36910,6 +36946,8 @@ document.getElementById('inventory-root').addEventListener('input', e => {
   if (eqEl)  eqEl.textContent  = '$' + fmt(equipCost);
   if (matEl) matEl.textContent = '$' + fmt(matCost);
   if (jobEl) jobEl.textContent = '$' + fmt(jobCost);
+  // The cards, the Totals row and an open Breakdown follow at once, in place.
+  if (typeof _invSummaryRefresh === 'function') _invSummaryRefresh();
 
   // Build 11: this field of this entry (bags with the poundage worked out
   // from them), sent once typing pauses (_invOpSet); the server writes its
@@ -36984,6 +37022,10 @@ document.getElementById('inventory-root').addEventListener('change', e => {
       if (jobEl) jobEl.textContent = '$' + fmt(eeCost + equipCost + matCost);
     }
   }
+
+  // The cards, the Totals row and an open Breakdown follow a pick at once,
+  // in place (a job pick draws the tab below).
+  if (field !== 'project_id' && typeof _invSummaryRefresh === 'function') _invSummaryRefresh();
 
   // Build 11: the pick sent at once as a `set` of this entry (_invOpSet),
   // with what it filled in: an employee's job class and rate, a machine's
