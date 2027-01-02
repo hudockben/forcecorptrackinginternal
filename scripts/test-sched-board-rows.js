@@ -51,13 +51,27 @@ const eq = (label, got, want) => assert(label, JSON.stringify(got) === JSON.stri
 const HTML = fs.readFileSync(path.resolve(__dirname, '..', 'scheduler.html'), 'utf8');
 const pad = n => String(n).padStart(2, '0');
 const ds  = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
-const D1  = ds(new Date());
+// The board's "today", in the page and in the fixture: one fixed weekday, so
+// the board books + Work on that day whatever the real date. (On a weekend
+// day + Work books the week's first working day; a section below checks it.)
+const BASE = new Date(2026, 5, 17, 12);   // Wednesday 17 June 2026, local noon
+const D1  = ds(BASE);
+// The page's clock starts at `base` and runs from there.
+function fixPageClock(w, base) {
+  const D = w.eval('Date');
+  const shift = base.getTime() - D.now();
+  const Fixed = class extends D {
+    constructor(...a) { if (a.length) super(...a); else super(D.now() + shift); }
+    static now() { return D.now() + shift; }
+  };
+  w.eval('(function (F) { Date = F; })')(Fixed);
+}
 const HAUL_KEY = 'fct_trucking_schedule';
 
 const CUSTOMERS = ['Acme Pit', 'Borden LLC', 'Cedar Pad', 'Dunmore Sand', 'Elk Ridge', 'Fayette Stone', 'Glen Rock', 'Hanover Aggregates'];
 const HAULERS   = ['Keystone Paving', 'Laurel Hill', 'Mercer Farms', 'Northgate'];
 const job = (division, id, name, extra) => Object.assign({ division, id, name, jobNumber: '', status: 'Active', deadline: null, subCodes: [], bidValue: 0 }, extra || {});
-function boardPayload() {
+function boardPayload(day = D1) {
   return {
     generatedAt: new Date().toISOString(),
     employees: [{ name: 'Blake Hostetler', jobClass: 'Laborer' }, { name: 'Colton Reed', jobClass: 'Operator' }, { name: 'Dave Wilson', jobClass: 'Driver', isDriver: true }],
@@ -72,7 +86,7 @@ function boardPayload() {
     ],
     plannedAssignments: [], timeOff: {}, excludedJobs: 0, truckingAssignments: {
       // Laurel Hill has a haul today, straight off Trucking's dispatch board.
-      [D1]: [{ id: 'tk¦' + HAUL_KEY + '¦h1', resource: 'Dave Wilson', kind: 'emp', division: 'trucking', jobId: HAUL_KEY + '¦laurel hill',
+      [day]: [{ id: 'tk¦' + HAUL_KEY + '¦h1', resource: 'Dave Wilson', kind: 'emp', division: 'trucking', jobId: HAUL_KEY + '¦laurel hill',
                jobName: 'Laurel Hill', costCode: '', half: false, unit: 'T-14', start: '06:00', end: '14:00',
                src: { key: HAUL_KEY, id: 'h1', jobId: HAUL_KEY + '¦laurel hill', row: { id: 'h1', driver: 'Dave Wilson', project: 'Laurel Hill' } } }],
     },
@@ -82,7 +96,7 @@ function boardPayload() {
 }
 // Cedar Pad is booked today; Paving has a shop day of its own; there is a site
 // visit belonging to no division, booked before any of this existed.
-const SAVED = () => ({ version: 1, siteTimes: {}, assignments: { [D1]: [
+const SAVED = (day = D1) => ({ version: 1, siteTimes: {}, assignments: { [day]: [
   { id: 'a1', resource: 'Blake Hostetler', kind: 'emp', division: 'dust', jobId: 'c3', jobName: 'Cedar Pad', costCode: '', half: false },
   { id: 'a2', resource: 'Colton Reed', kind: 'emp', division: 'other', jobId: 'other::paving::shop', jobName: 'Shop', home: 'paving', costCode: '', half: false },
   { id: 'a3', resource: 'Colton Reed', kind: 'emp', division: 'other', jobId: 'other::site visit', jobName: 'Site visit', costCode: '', half: false },
@@ -102,6 +116,7 @@ function boot(opts = {}) {
   const dom = new JSDOM(HTML, {
     runScripts: 'dangerously', url: 'https://datawatch.app/scheduler.html', virtualConsole: vc,
     beforeParse(w) {
+      fixPageClock(w, opts.base || BASE);
       Object.entries(SESSION).forEach(([k, v]) => w.localStorage.setItem(k, v));
       w.fetch = (url, o) => {
         const u = String(url), req = o || {};
@@ -111,8 +126,8 @@ function boot(opts = {}) {
           if (opts.rowsRead === 'fail' && rowsGets > 1) return Promise.resolve({ ok: false, status: 500, json: async () => ({ error: 'database unreachable' }) });
           return Promise.resolve({ ok: true, status: 200, json: async () => ({ value: opts.rows === undefined ? { 'dust::c2': 'show' } : opts.rows }) });
         }
-        const data = u.includes('/api/scheduler/board') ? boardPayload()
-                   : u.includes('fct_scheduler_assignments') ? { value: SAVED() }
+        const data = u.includes('/api/scheduler/board') ? boardPayload(ds(opts.base || BASE))
+                   : u.includes('fct_scheduler_assignments') ? { value: SAVED(ds(opts.base || BASE)) }
                    : u.includes('/api/data/') ? { value: null } : { ok: true };
         return Promise.resolve({ ok: true, status: 200, json: async () => data, text: async () => '' });
       };
@@ -409,6 +424,32 @@ const names = rows => rows.map(r => r.replace(/ [×✕].*$| \+ board.*$/, '').re
     const sheet = p.w.dispatchBodyJob([D1]);
     assert('the dispatch sheet prints it under the division', /PAVING · OFF PROJECT · Shop/.test(sheet), sheet.slice(0, 400));
     assert('  and work with no division as before', /OTHER WORK · Site visit/.test(sheet));
+    p.w.close();
+  }
+
+  console.log('\n[off-project work added on a Saturday]');
+  {
+    // The same board with "today" a Saturday: + Work books Monday, the week's
+    // first working day, so this day's count stays at the one person already
+    // off project, and the week's count takes the new booking.
+    const SAT = new Date(2026, 5, 13, 12), MON = ds(new Date(2026, 5, 15, 12));
+    const worker = boardPayload().employees[0].name;
+    const count = (p, tag) => {
+      const m = new RegExp('cap-val[^>]*>(\\d+)</div><div class="cap-lbl">Off-project · ' + tag + '<').exec(p.main());
+      return m ? Number(m[1]) : null;
+    };
+    const p = boot({ prompt: 'Shop', base: SAT }); await settle();
+    eq('(setup) the board opens on the Saturday, one person off project that day', [p.w.eval('todayStr()'), count(p, 'this day')], [ds(SAT), 1]);
+    p.header('Turf').querySelector('.grp-work').click(); await later();
+    const modal = (p.doc.getElementById('assignOverlay') || {}).innerHTML || '';
+    assert('+ Work opens the dialog on Monday', /Monday, June 15/.test(modal) && !/Saturday/.test(modal), modal.slice(0, 300));
+    p.w.pickAdd(worker, 'emp'); await later();
+    const on = d => (p.w.eval('state').assignments[d] || []).filter(a => a.resource === worker && a.division === 'other').map(a => a.jobId);
+    eq('  the booking lands on Monday, not the Saturday', [on(MON), on(ds(SAT))], [['other::turf::shop'], []]);
+    p.w.closeAssign();
+    eq('  this day\'s Off-project count stays 1', count(p, 'this day'), 1);
+    p.w.setBoardSpan('week');
+    eq('  the week\'s Off-project count is 2', count(p, '7d'), 2);
     p.w.close();
   }
 

@@ -631,6 +631,9 @@ function userFor(name) {
 }
 async function openTrucking(name, { old = false, boards = false, refused = false } = {}) {
   const ctx = await browser.newContext({ viewport: { width: 1500, height: 950 } });
+  // The page's clock stands in the fixture's month (its hauls are November
+  // 2026): Truck Tracking opens on the year the page's clock is in.
+  await ctx.clock.install({ time: new Date('2026-11-20T15:00:00Z') });
   const page = await ctx.newPage();
   page.setDefaultTimeout(15000);
   const tab = { ctx, page, log: [], errors: [] };

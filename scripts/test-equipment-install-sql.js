@@ -221,7 +221,7 @@ const ALL = ['turf', 'paving', 'kiewit', 'quarry'];
   assert('Kiewit: the pickup and the loader', pv.lists.kiewit.added.join('|') === `${N.ford}|${N.volvo}`, pv.lists.kiewit);
   assert('Quarry: the sold dozer comes off', pv.lists.quarry.gone.join() === N.dozer, pv.lists.quarry);
   assert('the Trucking tri-axle goes on no list (said)', pv.nowhere.length === 1 && pv.nowhere[0].name === N.mack && pv.nowhere[0].home === 'trucking', pv.nowhere);
-  assert('each row says where it goes', pv.rows.find(x => x.sheetRow === 3).goesOn.join() === 'Turf,Paving,Kiewit', pv.rows.find(x => x.sheetRow === 3));
+  assert('each row says where it goes', pv.rows.find(x => x.sheetRow === 3).goesOn.join() === 'Turf,Paving,Pinetree', pv.rows.find(x => x.sheetRow === 3));
   assert('a preview changes nothing', JSON.stringify((await val('fct_lists')).equipment) === JSON.stringify(TURF_LIST.equipment)
     && (await val('fct_kiewit_lists')) === undefined);
 

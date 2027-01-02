@@ -37,10 +37,18 @@ function assert(label, cond, detail) {
   }
 }
 
+// The test keeps its own app_data in a schema of its own. The full schema's
+// views read public.app_data (daily_equip_minimum, since 2026-12-29), so a
+// DROP there fails, and CASCADE would drop those views for every other suite
+// on the same database. Both connections search only this schema.
+const SCHEMA = 'bid_items_test';
+const CLIENT_OPTS = { connectionString: url, options: `-c search_path=${SCHEMA}` };
+
 async function setup(c) {
   await c.query(`
-    DROP TABLE IF EXISTS app_data;
-    CREATE TABLE app_data (
+    CREATE SCHEMA IF NOT EXISTS ${SCHEMA};
+    DROP TABLE IF EXISTS ${SCHEMA}.app_data;
+    CREATE TABLE ${SCHEMA}.app_data (
       key TEXT PRIMARY KEY,
       value JSONB,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -146,7 +154,7 @@ async function getBlob(c, key) {
 }
 
 async function main() {
-  const c = new Client({ connectionString: url });
+  const c = new Client(CLIENT_OPTS);
   await c.connect();
   try {
     await setup(c);
@@ -392,7 +400,7 @@ async function main() {
       );
 
       // Fire two patches concurrently — different bid items, same project.
-      const c2 = new Client({ connectionString: url });
+      const c2 = new Client(CLIENT_OPTS);
       await c2.connect();
       try {
         const p1 = patchBidItem(c, {

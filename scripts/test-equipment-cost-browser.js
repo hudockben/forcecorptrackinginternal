@@ -101,6 +101,13 @@ Module._load = function (request) {
 
 const jwt = require('jsonwebtoken');
 const M = require(path.join(ROOT, 'api/lib/equipment-metrics.js'));
+// "Today" stands at a fixed day in mid-July, for the handler (it asks
+// M.todayIn) and for the pages (their clock, in signedInPage), so the fixture's
+// work days are past and enough of the year is gone for the break-even states
+// on any real date. Node's own clock stays real.
+const FIXED_NOW = new Date('2026-07-15T16:00:00Z');
+const realTodayIn = M.todayIn;
+M.todayIn = (tz, now) => realTodayIn(tz, now || FIXED_NOW);
 const ROUTES = { '/api/equipment-utilization': require(path.join(ROOT, 'api/equipment-utilization.js')) };
 const CALLS = [];        // every /api/equipment-utilization request: method + query
 
@@ -286,6 +293,7 @@ async function addUser(username, role, roles) {
 }
 async function signedInPage(browser, who, opts) {
   const ctx = await browser.newContext(Object.assign({ viewport: { width: 1360, height: 950 }, acceptDownloads: true }, opts || {}));
+  await ctx.clock.install({ time: FIXED_NOW });
   await ctx.addInitScript(([t, u, d]) => {
     try {
       localStorage.setItem('fct_token', t);
