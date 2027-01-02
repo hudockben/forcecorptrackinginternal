@@ -378,16 +378,21 @@ console.log('\nD1. the done frame does not wait on the shared count, and still w
   assert('the done frame still comes after the conversation\'s write lands (a held write holds it)',
     write && r.doneAt && write.landedAt < r.doneAt, JSON.stringify({ write: write && write.landedAt, done: r.doneAt }));
 
-  // The gap row and the conversation's write run together.
+  // The gap row follows the conversation's write (learning plan, part 8): it
+  // carries the conversation's and the answer's ids, which the write makes.
+  // Only a turn with a gap pays that one extra round; the done frame still
+  // waits for both.
   const GAP = /INSERT INTO mathis_gaps/;
-  await ask({ message: 'how is the quarry doing', division: 'paving', renders: WIDGET }, { sse: true,
+  const g2 = await ask({ message: 'how is the quarry doing', division: 'paving', renders: WIDGET }, { sse: true,
     db: { hold: [{ re: GAP, ms: 120 }, { re: WRITE, ms: 120 }] },
     script: [{ tools: [{ name: 'get_division_figures', input: { division: 'quarry' } }], stop: 'tool_use' }, { text: 'I cannot see that.', stop: 'end_turn' }] });
   const gap = statements.find(x => GAP.test(x.text));
   const w2 = statements.find(x => WRITE.test(x.text));
-  assert('the gap row and the conversation\'s write start before either lands',
-    gap && w2 && gap.startedAt < w2.landedAt && w2.startedAt < gap.landedAt,
-    JSON.stringify({ gap: gap && [gap.startedAt, gap.landedAt], write: w2 && [w2.startedAt, w2.landedAt] }));
+  assert('the gap row starts once the conversation\'s write has landed, with the conversation\'s id',
+    gap && w2 && gap.startedAt > w2.landedAt && gap.values.includes(501),
+    JSON.stringify({ gap: gap && [gap.startedAt, gap.landedAt, gap.values], write: w2 && [w2.startedAt, w2.landedAt] }));
+  assert('  and the done frame still waits for the gap row', gap && g2.doneAt && gap.landedAt < g2.doneAt,
+    JSON.stringify({ gap: gap && gap.landedAt, done: g2.doneAt }));
   const p = await ask({ message: 'hello', division: 'paving', renders: WIDGET }, { sse: true, script: [{ text: 'Hello.', stop: 'end_turn' }] });
   const pd = p.frames.find(f => f.ev === 'done');
   assert('a division panel never asks for the count and its done frame has none',

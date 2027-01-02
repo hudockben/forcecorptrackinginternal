@@ -5257,6 +5257,100 @@ const gapRows = () => queries.filter(q => /INSERT INTO mathis_gaps/.test(q.text)
     res.statusCode === 200 && res.body.ok === true, String(res.statusCode));
 }
 
+// ── 12h. Soft gaps, the gaps' ids and each answer's numbers (part 8) ───────
+// The gap log learns what an answer said it did not have, what the model
+// declined and what get_help had nothing on (counts only), and every gap row
+// points at its conversation and answer: so the row is written after the
+// turn is stored. Each stored answer gets one row of numbers, never words.
+console.log('\n══════════ soft gaps and the answer\'s numbers (part 8) ══════════');
+{
+  let signals = null;
+  try { signals = require(root('api/lib/mathis-signals.js')); } catch { /* before part 8 */ }
+  const stored = { threadOwned: true, turnIds: { question_id: '7001', answer_id: '7002' } };
+  const statsRows = () => queries.filter(q => /INSERT INTO mathis_turn_stats/.test(q.text)).map(q => q.values);
+  const at = re => queries.findIndex(q => re.test(q.text));
+
+  await call({ message: 'how much stone is left at the quarry', division: 'paving', threadId: 4242 },
+    { sqlOpts: stored, script: [{ text: 'I don\'t have that for the quarry.', stop: 'end_turn' }] });
+  let rows = gapRows();
+  assert('part 8: "I don\'t have that for the quarry" writes one no_data gap',
+    rows.length === 1 && rows[0].includes('no_data') && rows[0].includes('paving'), JSON.stringify(rows));
+  assert('  with the conversation\'s and the answer\'s ids', rows[0] && rows[0].includes(4242) && rows[0].includes(7002), JSON.stringify(rows[0]));
+  assert('  its detail the phrase\'s name, not the answer\'s words',
+    rows[0] && rows[0].includes('said: I don\'t have') && !rows[0].some(v => typeof v === 'string' && /for the quarry/.test(v)), JSON.stringify(rows[0]));
+  assert('  written once the turn is stored (after it, not beside it)',
+    at(/INSERT INTO mathis_messages/) >= 0 && at(/INSERT INTO mathis_gaps/) > at(/INSERT INTO mathis_messages/), `${at(/INSERT INTO mathis_messages/)} / ${at(/INSERT INTO mathis_gaps/)}`);
+  const st = statsRows();
+  assert('  and the answer gets one row of numbers, with the system prompt\'s short hash',
+    st.length === 1 && st[0][0] === 7002 && st[0].includes(COMPANY)
+      && st[0].some(v => typeof v === 'string' && /^[0-9a-f]{12}$/.test(v) && (!signals || v === signals.promptRev(handler.SYSTEM))), JSON.stringify(st));
+  assert('  numbers and short codes only: no word of the question or the answer in it',
+    st[0] && !st[0].some(v => typeof v === 'string' && (/stone|quarry/i.test(v) || v.length > 60)), JSON.stringify(st[0]));
+
+  // Part 1b draws bold and italic: a mark inside the phrase is still the phrase.
+  for (const said of ['Sample Field Job A is not recorded in Tracking.', 'There is no record of that load.', 'I do not have the quarry\'s figures.',
+    'I **don\'t** have the quarry\'s figures.', '### Quarry\n**Sample Field Job A** is *not recorded* in Tracking.']) {
+    await call({ message: 'x', division: 'paving', threadId: 4242 }, { sqlOpts: stored, script: [{ text: said, stop: 'end_turn' }] });
+    assert(`  "${said}" is a no_data gap too`, gapRows().length === 1 && gapRows()[0].includes('no_data'), JSON.stringify(gapRows()));
+  }
+  await call({ message: 'how is Sample Field Job A doing', division: 'paving', threadId: 4242 },
+    { sqlOpts: stored, script: [{ text: 'Sample Field Job A has 412 tons placed.', stop: 'end_turn' }] });
+  assert('an ordinary reply writes no gap', gapRows().length === 0, JSON.stringify(gapRows()));
+  assert('  and its numbers all the same', statsRows().length === 1, JSON.stringify(statsRows()));
+
+  await call({ message: 'write something', division: 'paving', threadId: 4242 },
+    { sqlOpts: stored, script: [{ text: '', stop: 'refusal' }, { text: '', stop: 'refusal' }] });
+  rows = gapRows();
+  assert('a question the model declined writes one refused gap', rows.length === 1 && rows[0].includes('refused') && rows[0].includes(7002), JSON.stringify(rows));
+  const rs = statsRows();
+  assert('  and its numbers say it ended in a refusal', rs.length === 1 && rs[0].includes('refusal'), JSON.stringify(rs));
+
+  await call({ message: 'how do I print the job sheet', division: 'paving', threadId: 4242 }, { sqlOpts: stored, script: [
+    { text: '', tools: [{ name: 'get_help', input: { topic: 'no_such_topic' } }], stop: 'tool_use' },
+    { text: 'That is not written down.', stop: 'end_turn' },
+  ] });
+  rows = gapRows();
+  assert('get_help with nothing written down is a no_help gap, not a tool error',
+    rows.length === 1 && rows[0].includes('no_help') && !rows[0].includes('tool_error') && rows[0].includes('topic: no_such_topic'), JSON.stringify(rows));
+
+  await call({ message: 'how much stone is left at the quarry', division: 'paving' },
+    { script: [{ text: 'I don\'t have that for the quarry.', stop: 'end_turn' }] });
+  rows = gapRows();
+  assert('a turn that could not be stored: the gap is still written, with its new conversation and no answer id, and no numbers',
+    rows.length === 1 && rows[0].includes('no_data') && rows[0][rows[0].length - 2] === 999 && rows[0][rows[0].length - 1] === null && statsRows().length === 0,
+    JSON.stringify({ rows, st: statsRows() }));
+
+  const envBefore = process.env.VERCEL_ENV;
+  process.env.VERCEL_ENV = 'preview';
+  try {
+    await call({ message: 'how much stone is left at the quarry', division: 'paving', threadId: 4242 },
+      { sqlOpts: stored, script: [{ text: 'I don\'t have that for the quarry.', stop: 'end_turn' }] });
+    assert('VERCEL_ENV=preview: no soft gap and no numbers', gapRows().length === 0 && statsRows().length === 0,
+      JSON.stringify({ gaps: gapRows(), st: statsRows() }));
+    await call({ message: 'quarry margin?', division: 'paving', threadId: 4242 }, { sqlOpts: stored, script: [
+      { text: '', tools: [{ name: 'get_division_figures', input: { division: 'quarry' } }], stop: 'tool_use' },
+      { text: 'No.', stop: 'end_turn' },
+    ] });
+    rows = gapRows();
+    assert('  a refused read is logged as it always was, with no ids', rows.length === 1 && rows[0].includes('tool_refused')
+      && rows[0].slice(-2).every(v => v === null), JSON.stringify(rows));
+    await call({ message: 'how do I print the job sheet', division: 'paving', threadId: 4242 }, { sqlOpts: stored, script: [
+      { text: '', tools: [{ name: 'get_help', input: { topic: 'no_such_topic' } }], stop: 'tool_use' },
+      { text: 'That is not written down.', stop: 'end_turn' },
+    ] });
+    assert('  and get_help with nothing keeps today\'s row there', gapRows().length === 1 && gapRows()[0].includes('tool_error'), JSON.stringify(gapRows()));
+  } finally {
+    if (envBefore === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = envBefore;
+  }
+  {
+    const res = await call({ message: 'how much stone is left at the quarry', division: 'paving', threadId: 4242 },
+      { sqlOpts: Object.assign({ gapWriteThrows: true }, stored), script: [{ text: 'I don\'t have that for the quarry.', stop: 'end_turn' }] });
+    assert('a gap row that cannot be written still costs nothing: the answer and its ids come back',
+      res.statusCode === 200 && res.body.ok === true && res.body.answerId === 7002, JSON.stringify({ s: res.statusCode, a: res.body && res.body.answerId }));
+  }
+}
+
 // ── 13b. Every digest kind actually renders ────────────────────────────────
 // The gap this exists to close: Phase 2 added five digest kinds while the
 // widget still rendered two. The endpoint answered, the model talked about
@@ -6741,7 +6835,7 @@ console.log('\n══════════ the feedback endpoint ════
     assert('a flagged 12,000-character question and a 20,000-character answer are kept whole (part 1a)',
       res.statusCode === 200 && row.includes(asked) && row.includes(answered), String(res.statusCode));
     assert('  with the reasons and note from "What went wrong?" as the note', row.includes(note), JSON.stringify(row.filter(v => typeof v === 'string' && v.length < 200)));
-    assert('  and an answer id it does not read yet changes nothing', !row.includes(7002));
+    assert('  and an answer id that is not an answer in the caller\'s own chat is dropped (part 8)', !row.includes(7002));
   }
   {
     const res = await fbCall({ verdict: 'up', division: '../../etc/passwd', asked: 'x', answered: 'y' });

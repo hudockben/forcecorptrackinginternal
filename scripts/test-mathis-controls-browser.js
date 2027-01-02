@@ -21,8 +21,11 @@
  *   C2  thumbs: up is sent at once; down opens "What went wrong?" with the
  *       five reasons, a note line and the grey line saying who may read it,
  *       word for word; Cancel sends nothing; Send sends the reasons and note
- *       as the note, with the answer's id; a failed send says so and can be
- *       sent again.
+ *       as the note, the reasons' codes, what the page can draw and the
+ *       answer's id; a failed send says so and can be sent again. On an
+ *       answer with an id a thumb can be changed (part 8): up after down
+ *       sends up, down again opens the box, Cancel gives back the thumb
+ *       given; an answer without an id settles once sent, as before.
  *   C3  no answer comes: the question is back in the box, with its chip,
  *       and "Try again" (the connection, a busy server) asks it again, once,
  *       in place of the failed one; a refusal gives the question back with
@@ -355,20 +358,44 @@ async function main() {
         S.feedback.length === 1 && fb.verdict === 'down' && fb.note === 'What went wrong: Wrong number, Something missing. Note: It left out Sample Field Job B', fb);
       ok('  with the question, the answer, the conversation and the answer\'s id',
         fb.asked === 'how many tons on Sample Field Job A' && fb.answered === 'About 412 tons.' && fb.threadId === 7 && fb.messageId === 9102, fb);
-      const after = await p.evaluate(() => {
+      ok('  the reasons as codes too, for counting (part 8)', JSON.stringify(fb.reason) === JSON.stringify(['wrong_figure', 'missing']), fb.reason);
+      ok('  and what the page can draw', Array.isArray(fb.renders) && fb.renders.length > 0 && fb.renders.every(r => /^[a-z][a-z0-9-]*$/.test(r)), fb.renders);
+      const thumbs = () => p.evaluate(() => {
         const row = document.querySelectorAll('#mathis-log .mathis-row');
         const w = row[row.length - 1];
-        return { up: w.querySelector('button[aria-label="Good answer"]').disabled, down: w.querySelector('button[aria-label="Wrong or unhelpful"]').disabled,
+        const u = w.querySelector('button[aria-label="Good answer"]'), d = w.querySelector('button[aria-label="Wrong or unhelpful"]');
+        return { up: u.disabled, down: d.disabled, upOn: u.getAttribute('aria-pressed') === 'true', downOn: d.getAttribute('aria-pressed') === 'true',
           why: Boolean(w.querySelector('.mathis-why')), thanks: (w.querySelector('.mathis-why-thanks') || {}).textContent || '' };
       });
-      ok('  then the box closes, both thumbs are settled, and it says "Thanks \u2014 sent."', after.up && after.down && !after.why && /Thanks/.test(after.thanks), after);
+      const after = await thumbs();
+      ok('  then the box closes, down shows pressed, and it says "Thanks \u2014 sent."', after.downOn && !after.upOn && !after.why && /Thanks/.test(after.thanks), after);
+      ok('  and, the answer having its id, both thumbs can still be pressed (part 8: a thumb can be changed)', !after.up && !after.down, after);
+
+      await p.click(lastRow + ' >> button[aria-label="Good answer"]');
+      await p.waitForTimeout(300);
+      const changed = S.feedback[1] || {};
+      let now = await thumbs();
+      ok('up after down sends up, for the same answer, with no note or reasons', S.feedback.length === 2 && changed.verdict === 'up' && changed.messageId === 9102
+        && !changed.note && !changed.reason, changed);
+      ok('  and up shows pressed, down not', now.upOn && !now.downOn, now);
+      await p.click(lastRow + ' >> button[aria-label="Good answer"]');
+      await p.waitForTimeout(200);
+      ok('  up again sends nothing more', S.feedback.length === 2, S.feedback.length);
+      await p.click(lastRow + ' >> button[aria-label="Wrong or unhelpful"]');
+      now = await thumbs();
+      ok('down again opens "What went wrong?", sends nothing yet, and shows down pressed while it is open', now.why && now.downOn && !now.upOn && S.feedback.length === 2, now);
+      await p.click('#mathis-log .mathis-why button:text-is("Cancel")');
+      now = await thumbs();
+      ok('  Cancel closes it with nothing sent and gives back the thumbs-up', !now.why && now.upOn && !now.downOn && S.feedback.length === 2, now);
 
       await ask(p, 'and on Sample Field Job B', streamed([['text', { text: 'About 96 tons.' }]]));
       await p.click(lastRow + ' >> button[aria-label="Good answer"]');
       await p.waitForTimeout(300);
-      const up = S.feedback[1] || {};
-      ok('thumbs up is sent at once, with no note', S.feedback.length === 2 && up.verdict === 'up' && !up.note && up.answered === 'About 96 tons.', up);
-      ok('  and shows pressed', await p.evaluate(() => { const r = document.querySelectorAll('#mathis-log .mathis-row'); return r[r.length - 1].querySelector('button[aria-label="Good answer"]').getAttribute('aria-pressed') === 'true'; }));
+      const up = S.feedback[2] || {};
+      ok('thumbs up is sent at once, with no note', S.feedback.length === 3 && up.verdict === 'up' && !up.note && up.answered === 'About 96 tons.', up);
+      now = await thumbs();
+      ok('  and shows pressed', now.upOn, now);
+      ok('  an answer without an id settles once sent, as before: both thumbs are settled', now.up && now.down && !up.messageId, { now, id: up.messageId });
       ok('no error on the page', p.errors.length === 0, p.errors);
       await close(p);
     });
