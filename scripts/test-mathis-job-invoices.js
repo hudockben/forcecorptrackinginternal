@@ -41,6 +41,9 @@
  *      figure that could not be read and its figure null — never $0 or 0
  *      hours, never "rows missing", and never in the way of the job-name
  *      checks — through the real readers too, over a database that fails.
+ *      Through the real overtime reader, a day payroll split across jobs
+ *      puts each part's share of its overtime on the job it went to, as
+ *      Payroll's Reports ▸ Projects and the OT Hours column do.
  *   5. What the model is told: the query_data tool names job invoices to a
  *      login that can read them and not to sales; a level refusal names
  *      fields by their labels, never their ids; the job digest carries
@@ -261,12 +264,18 @@ const TRUCKS_PAVING = [{ id: 'tr2', tr_number: 'TR-2', project_id: 'p1', date: '
 // 'fin' the bonus percentages' blob, 'ot' payroll's overtime entries, 'man'
 // the daily rows' man hours.
 let sqlFails = new Set();
+// Payroll's days, and a split day's cost rows, for the real overtime reader
+// (section 4b): { days, rows }.
+let otBook = null;
 const sql = (strings, ...values) => {
   const text = Array.isArray(strings) ? strings.join('?') : String(strings);
   const down = () => Promise.reject(new Error('connection reset'));
   if (sqlFails.has('fin') && /SELECT value FROM app_data/.test(text) && /:fct(_[a-z]+)?_fin_settings$/.test(String(values[0] || ''))) return down();
   if (sqlFails.has('ot') && /FROM timesheet_entries/.test(text)) return down();
   if (sqlFails.has('man') && /FROM daily_tracking/.test(text) && /labor_hours/.test(text)) return down();
+  if (sqlFails.has('otsplit') && /'row' AS kind/.test(text)) return down();
+  if (otBook && /'row' AS kind/.test(text)) return Promise.resolve(otBook.rows);
+  if (otBook && /FROM timesheet_entries/.test(text)) return Promise.resolve(otBook.days);
   if (/SELECT value FROM app_data/.test(text)) {
     const key = String(values[0] || '');
     if (key === `${COMPANY}:fct_purchase_orders:turf`) return Promise.resolve([{ value: PO_TURF }]);
@@ -301,6 +310,7 @@ async function q(authz, input, opts = {}) {
   infillFails = !!opts.infillFails;
   sqlFails = new Set(opts.sqlFails || []);
   extraArchived = opts.extraArchived || [];
+  otBook = opts.otBook || null;
   // The real close readers (readFinSettings, readOvertime, readManHours)
   // over the stub database, instead of their stand-ins.
   if (opts.realClose) for (const k of Object.keys(stubClose)) jobsMod._deps[k] = realDeps[k];
@@ -309,7 +319,7 @@ async function q(authz, input, opts = {}) {
   try { return await data.runQuery(ctxOf(authz), input); }
   finally {
     console.error = realError; readThrows = new Set(); closeFails = new Set(); archiveFails = new Set(); infillFails = false;
-    sqlFails = new Set(); extraArchived = [];
+    sqlFails = new Set(); extraArchived = []; otBook = null;
     Object.assign(jobsMod._deps, stubClose);
   }
 }
@@ -739,6 +749,31 @@ console.log('\n══════════ 4. the figures ══════�
         !r.error && row[field] === null && (r.digest.unreadFigures || []).some(u => u.includes(word)) && row.net_profit === 85000,
         r.error || J({ row, u: r.digest && r.digest.unreadFigures }));
     }
+    // A worker's week through the real overtime reader: 40 hours on Maple
+    // Ridge Monday to Thursday, then Friday on Maple Ridge with 4 h sent to
+    // Cedar Run by payroll's split. All of Friday is overtime: Maple Ridge
+    // keeps 6 (its 5 h of work and the drive) and Cedar Run has the 4 it was
+    // sent, as Reports > Projects and the OT Hours column post it.
+    const days = ['2026-09-07', '2026-09-08', '2026-09-09', '2026-09-10', '2026-09-11'].map((d, i) => ({
+      id: String(9100 + i), username: 'testworker', entry_type: 'daily', status: 'approved', division: 'turf', job_id: 't1',
+      work_date: d, created_at: `${d} 17:00:00+00`, computed_hours: 9, travel_hours: 1,
+      haul_type: null, haul_hours: null, haul_off_site_hours: null, truck_unit: null, time_off_hours: null,
+    }));
+    const rows = [
+      { kind: 'row', entry_id: '9104', division: 'turf', project_id: 't1', labor_hours: 5, field_type: 'Labor' },
+      { kind: 'row', entry_id: '9104', division: 'turf', project_id: 't1', labor_hours: 1, field_type: 'Travel' },
+      { kind: 'row', entry_id: '9104', division: 'turf', project_id: 't2', labor_hours: 4, field_type: 'Labor' },
+    ];
+    const sp = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'job', op: 'in', value: ['Maple Ridge Tennis Courts', 'Cedar Run Fields'] }], columns: ['job', 'ot_hours'] },
+      { realClose: true, otBook: { days, rows } });
+    const byJob = Object.fromEntries(rowsOf(sp).map(x => [x.job, x.ot_hours]));
+    assert('  a split day past forty through the real overtime reader: Maple Ridge keeps 6 h of its overtime and Cedar Run, sent 4 h of it, has those 4',
+      !sp.error && byJob['Maple Ridge Tennis Courts'] === 6 && byJob['Cedar Run Fields'] === 4, sp.error || J(byJob));
+    const spf = await q(ADMIN, { dataset: 'jobs', filters: [{ field: 'job', op: 'in', value: ['Maple Ridge Tennis Courts', 'Cedar Run Fields'] }], columns: ['job', 'ot_hours'] },
+      { realClose: true, otBook: { days, rows }, sqlFails: ['otsplit'] });
+    assert('  and with that split day\'s parts unreadable, the overtime is null and named — never the day whole on the job it was filed on',
+      !spf.error && rowsOf(spf).length === 2 && rowsOf(spf).every(x => x.ot_hours === null) && (spf.digest.unreadFigures || []).some(u => u.includes('overtime')),
+      spf.error || J({ rows: rowsOf(spf), u: spf.digest && spf.digest.unreadFigures }));
   }
 
   // The contract by year (Turf).
