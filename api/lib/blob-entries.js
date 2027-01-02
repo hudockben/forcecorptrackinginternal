@@ -31,6 +31,8 @@
  *       tried again (list-entries.js's two answers).
  *   runOp, saveWhole    an op on one entry, and the merge of a whole save
  *                       (built on casBlob).
+ *   runOps              several ops on one key, all or nothing, in one
+ *                       casBlob (7B-1).
  *   defineStore(cfg)    what one stored list is: its key, where its entries
  *                       sit, their id, their fields by tier, the injected
  *                       rows, its mirror, its tombstone kind.
@@ -443,6 +445,8 @@ function redactAnswer(store, answer, tier) {
   const out = Object.assign({}, answer);
   if (isObj(out.entry)) out.entry = store.redact(out.entry, tier);
   if (Array.isArray(out.entries)) out.entries = out.entries.map(e => (isObj(e) ? store.redact(e, tier) : e));
+  // Several ops' answers (runOps): each redacted as one op's.
+  if (Array.isArray(out.results)) out.results = out.results.map(r => redactAnswer(store, r, tier));
   return out;
 }
 
@@ -526,6 +530,7 @@ function sideRead(sql, p) {
         WHERE l.key = ${p.scopedKey} AND l.until > clock_timestamp()) AS lease_holder,
       (SELECT COALESCE(jsonb_agg(jsonb_build_object('id', t.record_id, 'via', t.via, 'by', t.deleted_by, 'reason', t.reason,
                 'snapshot', t.snapshot,
+                'at', to_char(t.deleted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
                 'age_ms', FLOOR(EXTRACT(EPOCH FROM (clock_timestamp() - t.deleted_at)) * 1000)::float8)), '[]'::jsonb)
          FROM record_tombstones t
         WHERE t.company_code = ${p.co} AND t.kind = ${p.kind} AND t.scope = ${p.bare}
@@ -871,9 +876,20 @@ const entryAnswer = (store, op, id, entry) => (entry === undefined ? { op, id } 
  *            entry is refused (removers are injections)
  *   restore  put back from its tombstone, only by the login that removed it
  *            within 24 hours; keeps _c, stamped _r and _t; the tombstone
- *            lifted
+ *            lifted. Never an injected entry, in any store (7B-1): such an
+ *            entry comes back only through its injector (injectBlob lifts
+ *            the tombstone itself), whoever's login the removal's tombstone
+ *            carries (a scale-house removal by the office, a payroll
+ *            un-approve). `tombAt` (the version of the remove this restore
+ *            undoes, its receipt's): refused once the tombstone is another
+ *            remove's.
  * `expect` (set, remove): the entry as read; another entry now: Conflict
  * with it as the tier may see it; none: Gone.
+ * `serverSet` (add, set; 7B-1, used from 7B-5): fields the server itself
+ * writes with the op, whatever the tier may write (a rate a lower level's
+ * change re-prices, the before-values of an Undo). Never from a request's
+ * body: a handler builds it. Not on an injected entry, nor a stamp or the id.
+ * Its fields go into the op's history note with the op's own.
  */
 function entryOpMutate(store, req, { who, tier, via }) {
   const op = req.op;
@@ -900,6 +916,15 @@ function entryOpMutate(store, req, { who, tier, via }) {
       return null;
     };
     const place = item => (store.addAt === 'start' ? [item].concat(items) : items.concat([item]));
+    const serverSet = isObj(req.serverSet) ? req.serverSet : null;
+    if (serverSet) {
+      if (isInjected(store, id)) return { status: 403, body: forbidden('an entry another program adds') };
+      for (const f of Object.keys(serverSet)) {
+        if (STAMPS.includes(f) || f === '__proto__' || (typeof store.id === 'string' && f === store.id)) {
+          return { status: 400, body: { error: 'Invalid', detail: `The server cannot set ${f} on an entry.` } };
+        }
+      }
+    }
     if (op === 'add') {
       if (!isObj(req.entry)) return { status: 400, body: { error: 'Invalid', detail: 'An add carries the entry.' } };
       if (isInjected(store, id)) return { status: 403, body: forbidden('an entry another program adds') };
@@ -911,6 +936,7 @@ function entryOpMutate(store, req, { who, tier, via }) {
         if (!writable(f) && !(typeof store.id === 'string' && f === store.id)) return { status: 403, body: forbidden(`the field ${f}`) };
         entry[f] = req.entry[f];
       }
+      if (serverSet) Object.assign(entry, serverSet);
       if (typeof store.id === 'string') entry[store.id] = own !== null ? req.entry[store.id] : id;
       else if (own === null) return { status: 400, body: { error: 'Invalid', detail: 'The entry carries no id.' } };
       Object.assign(entry, { _c: PH, _t: PH });
@@ -927,10 +953,12 @@ function entryOpMutate(store, req, { who, tier, via }) {
       const entry = Object.assign({}, cur.entry);
       for (const f of Object.keys(req.fields)) {
         if (!writable(f)) return { status: 403, body: forbidden(`the field ${f}`) };
-        if (sameValue(entry[f], req.fields[f])) continue;
+      }
+      for (const [f, v] of Object.entries(Object.assign({}, req.fields, serverSet || {}))) {
+        if (sameValue(entry[f], v)) continue;
         before[f] = entry[f] === undefined ? null : entry[f];
-        after[f] = req.fields[f];
-        entry[f] = req.fields[f];
+        after[f] = v;
+        entry[f] = v;
       }
       if (!Object.keys(after).length) return { write: false, answer: entryAnswer(store, op, id, cur.entry) };
       entry._t = PH;
@@ -947,9 +975,11 @@ function entryOpMutate(store, req, { who, tier, via }) {
       return { value: rebuild(store, value, items), tombs: [{ id, snapshot, reason: req.reason || 'deleted', via }], answer: { op, id } };
     }
     if (op === 'restore') {
+      if (isInjected(store, id)) return { status: 403, body: forbidden('an entry another program adds') };
       if (cur) return { status: 409, body: ALREADY_THERE };
       if (!tomb) return { status: 409, body: GONE };
       if (tomb.by !== who || !tombAgeOk(tomb, UNDO_HOURS)) return { status: 409, body: NOT_YOURS };
+      if (req.tombAt !== undefined && !sameVersion(tomb.at, req.tombAt)) return { status: 409, body: NOT_YOURS };
       const snap = store.shape === 'map-of-arrays' && isObj(tomb.snapshot) && has(tomb.snapshot, 'entry') ? tomb.snapshot : { entry: tomb.snapshot, group: null };
       if (!isObj(snap.entry)) return { status: 409, body: REFUSED };
       const entry = Object.assign({}, snap.entry, { _r: PH, _t: PH });
@@ -1047,18 +1077,122 @@ function namesOpMutate(store, req) {
 /**
  * One op on one key ({ op, ... } as entryOpMutate, scalarOpMutate or
  * namesOpMutate take it), under casBlob as an op: answered Busy after six
- * misses. opts as casBlob's (rid, who, userId, via, tier).
+ * misses. opts as casBlob's (rid, who, userId, via, tier), and `precheck`
+ * (value, ctx) => an answer ({ status, body }) that stops the op before it
+ * is worked out, or nothing (7B-1: the quarry lines' id heal).
  */
-function runOp(sql, scopedKey, store, req, opts = {}) {
-  const ctx = { who: opts.who === undefined ? null : opts.who, tier: opts.tier, via: opts.via };
-  const mutate = store.entryShape ? entryOpMutate(store, req, ctx)
+function opMutateOf(store, req, ctx) {
+  return store.entryShape ? entryOpMutate(store, req, ctx)
     : store.shape === 'scalar-map' ? scalarOpMutate(store, req, ctx) : namesOpMutate(store, req, ctx);
-  // The id whose tombstone the op weighs: the one named, else (an add) the entry's own.
+}
+// The id whose tombstone an op weighs: the one named, else (an add) the entry's own.
+function namedIdOf(store, req) {
   const named = req.id !== undefined && req.id !== null && req.id !== '' ? String(req.id)
     : store.entryShape && isObj(req.entry) ? idOf(store, req.entry) : null;
-  const ids = store.entryShape && named !== null ? [named] : [];
+  return store.entryShape ? named : null;
+}
+const withPrecheck = (mutate, precheck) => (typeof precheck !== 'function' ? mutate
+  : async (value, ctx) => (await precheck(value, ctx)) || mutate(value, ctx));
+function runOp(sql, scopedKey, store, req, opts = {}) {
+  const ctx = { who: opts.who === undefined ? null : opts.who, tier: opts.tier, via: opts.via };
+  const mutate = withPrecheck(opMutateOf(store, req, ctx), opts.precheck);
+  const named = namedIdOf(store, req);
+  const ids = named !== null ? [named] : [];
   return casBlob(sql, scopedKey, mutate, Object.assign({}, opts, {
     store, mode: 'op', ids, print: opts.print === undefined ? opsPrint([req]) : opts.print,
+  }));
+}
+
+// Several ops leaving none of the list's own entries (runOps without confirmAll).
+const ALL_GONE = Object.freeze({
+  error: 'Refused',
+  detail: 'This change would leave the list with none of its own entries, so nothing was saved. Send it again with confirmAll if that is meant.',
+  confirmAll: true,
+});
+const changedSinceRead = n => ({
+  error: 'Conflict',
+  detail: `${n} ${n === 1 ? 'entry was' : 'entries were'} changed since this list was read, so nothing was saved. Read the list again, then make the change again.`,
+});
+
+/**
+ * Several ops on one key, all or nothing (7B-1): each op's mutate applied in
+ * turn to the one value read, inside ONE casBlob, so there is one rid and one
+ * receipt, every op's tombstones, lifts and history notes are written with
+ * the value in the one statement, and the tombstones of every id named are
+ * read. An op refused (403, Gone, Conflict, already there, removed, not
+ * yours, invalid) refuses the whole request and nothing is written: the
+ * answer is that op's, with `at` (its place, from 0) and `id`. Every id is
+ * named by one op at most (400 otherwise): an op never weighs what another op
+ * of the same request did. `reqs` as runOp's; entry or scalar-map stores.
+ * opts as runOp's, and
+ *   read        the version the caller's copy of the list was read at: a set
+ *               or remove of an entry whose _t, _c or _r is later is a
+ *               Conflict naming every such entry (`ids`), nothing written, so
+ *               a confirm counted on one read never touches an entry changed
+ *               after it
+ *   confirmAll  true lets the ops leave none of the list's own (not
+ *               injected) entries where it held more than one of them;
+ *               otherwise that is refused (ALL_GONE), as a whole save of an
+ *               empty list is ([key].js refuseEmptyList)
+ * Answers as casBlob's: the body's `results`, each op's answer in order.
+ */
+function runOps(sql, scopedKey, store, reqs, opts = {}) {
+  if (!store.entryShape && store.shape !== 'scalar-map') throw new Error('runOps: an entry or scalar-map store');
+  const list = Array.isArray(reqs) ? reqs : [];
+  const bad = detail => Promise.resolve({ status: 400, body: { error: 'Invalid', detail }, landed: false });
+  if (!list.length || list.some(r => !isObj(r))) return bad('Send one op or more.');
+  const ctx = { who: opts.who === undefined ? null : opts.who, tier: opts.tier, via: opts.via };
+  const named = list.map(r => (store.entryShape ? namedIdOf(store, r) : (typeof r.path === 'string' ? r.path : null)));
+  const seen = new Set();
+  for (const n of named) {
+    if (n === null) continue;
+    if (seen.has(n)) return bad(`${store.entryShape ? 'An entry' : 'A value'} is named by more than one op (${String(n).slice(0, 80)}).`);
+    seen.add(n);
+  }
+  const readAt = opts.read === undefined || opts.read === null || opts.read === '' ? null : canonVersion(String(opts.read));
+  if (opts.read !== undefined && opts.read !== null && opts.read !== '' && readAt === null) return bad('read is the version the list was read at.');
+  const mutates = list.map(r => opMutateOf(store, r, ctx));
+  const ownCount = got => got.all.filter(x => isObj(x.entry) && !isInjected(store, idOf(store, x.entry))).length;
+  const mutate = async (value, c) => {
+    let cur = value;
+    const results = [], tombs = [], lifts = [], notes = [];
+    let wrote = false;
+    if (readAt && store.entryShape) {
+      const got = listEntries(store, value);
+      if (!got.ok) return { status: 409, body: UNREADABLE_SHAPE };
+      const byId = new Map(got.list.map(x => [x.id, x.entry]));
+      const changed = [];
+      list.forEach((r, i) => {
+        if (r.op !== 'set' && r.op !== 'remove') return;
+        const e = byId.get(named[i]);
+        if (isObj(e) && ['_t', '_c', '_r'].some(k => typeof e[k] === 'string' && later(e[k], readAt))) changed.push(named[i]);
+      });
+      if (changed.length) return { status: 409, body: Object.assign(changedSinceRead(changed.length), { ids: changed }) };
+    }
+    for (let i = 0; i < list.length; i++) {
+      const out = await mutates[i](cur, c);
+      if (!out || out.status) {
+        const o = out || { status: 409, body: REFUSED };
+        return Object.assign({}, o, { body: Object.assign({}, o.body, { at: i, id: named[i] }) });
+      }
+      if (out.write === false) { results.push(out.answer); continue; }
+      wrote = true;
+      cur = out.value;
+      tombs.push(...(out.tombs || []));
+      lifts.push(...(out.lifts || []));
+      notes.push(...(out.notes || []));
+      results.push(out.answer);
+    }
+    if (!wrote) return { write: false, answer: { results } };
+    if (store.entryShape && opts.confirmAll !== true) {
+      const before = listEntries(store, value), after = listEntries(store, cur);
+      if (before.ok && after.ok && ownCount(before) > 1 && ownCount(after) === 0) return { status: 409, body: ALL_GONE };
+    }
+    return { value: cur, tombs, lifts, notes, answer: { results } };
+  };
+  const ids = named.filter(n => n !== null && store.entryShape);
+  return casBlob(sql, scopedKey, withPrecheck(mutate, opts.precheck), Object.assign({}, opts, {
+    store, mode: 'op', ids, print: opts.print === undefined ? opsPrint(list) : opts.print,
   }));
 }
 
@@ -1524,7 +1658,7 @@ module.exports = {
   LEASE_SECONDS, LONG_WAIT_MS, NOTE_HOURS, UNDO_HOURS, RECEIPT_DAYS, REJECT_PAYLOAD_MAX, STAMPS, VIA,
   RESERVED_KINDS, STORES, kindRefusal, defineStore, mirrorGuardRefusal, MIRROR_GUARD_RE,
   listEntries, rebuild, idOf, isInjected, printOf, redactAnswer, safePayload, rejectRows,
-  casBlob, runOp, saveWhole, startReceipt, finishReceipt,
+  casBlob, runOp, runOps, ALL_GONE, saveWhole, startReceipt, finishReceipt,
   entryOpMutate, scalarOpMutate, namesOpMutate, injectMutate,
   markerOf, mergeEntries, mergeScalars, mergeNames, mergeWhole, flatten, unflatten,
   syncMirror, sweepBlobEntries,

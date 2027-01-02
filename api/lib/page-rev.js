@@ -182,6 +182,19 @@ const MIN_LIST_REV = 8;
 // in a header of their own.
 const MIN_PAYROLL_REV = 1;
 
+// The Quarry page's own builds (7B), by key: the oldest build of quarry.html
+// whose changes of that key are taken. A key is listed once the Quarry page
+// changes it one line at a time (api/lib/quarry-entries.js); a whole save
+// from an older tab is refused with the reload line, one from a current page
+// with "saved one line at a time" (it never sends one). Build 1 (7B-2) saves
+// Sales Tracking one line at a time. Every GET of a fct_quarry_* key names
+// the highest of these (X-FCT-Min-Quarry-Rev), so an older page says it is
+// out of date before a save of its is refused. Mathis sends a build at or
+// above every floor (mathis-actions/invoke.js).
+const MIN_QUARRY_REV = Object.freeze({ fct_quarry_sales: 1 });
+/** The highest Quarry page floor (0 with none listed): what X-FCT-Min-Quarry-Rev says. */
+const maxQuarryRev = () => Math.max(0, ...Object.values(MIN_QUARRY_REV));
+
 // The job pages, by file name, and the division each keeps the jobs of.
 const JOB_PAGES = {
   'tracker.html': 'turf',
@@ -215,6 +228,11 @@ function pageRev(req) {
  */
 function minPageRevFor(payload, division) {
   return payload && division && mayPriceBid(payload, division) ? MIN_PAGE_REV_PRICING : MIN_PAGE_REV;
+}
+
+/** The oldest Quarry page build taken for `key` (MIN_QUARRY_REV); 0 for a key not listed. */
+function minQuarryRevFor(key) {
+  return Object.prototype.hasOwnProperty.call(MIN_QUARRY_REV, key) ? MIN_QUARRY_REV[key] : 0;
 }
 
 /**
@@ -412,8 +430,8 @@ function refuseOldPayrollRead(res, req, who) {
 }
 
 module.exports = {
-  MIN_PAGE_REV, MIN_PAGE_REV_PRICING, MIN_READ_REV, MIN_LIST_REV, MIN_PAYROLL_REV, JOB_PAGES, RELOAD, PAYROLL_RELOAD,
+  MIN_PAGE_REV, MIN_PAGE_REV_PRICING, MIN_READ_REV, MIN_LIST_REV, MIN_PAYROLL_REV, MIN_QUARRY_REV, JOB_PAGES, RELOAD, PAYROLL_RELOAD,
   SIGNOUT_NOTE_COOKIE,
-  pageRev, minPageRevFor, isCurrentPage, oldJobPage, refuseOldPage, refuseOldBidLine, refuseOldSchedule, refuseOldEntry,
+  pageRev, minPageRevFor, minQuarryRevFor, maxQuarryRev, isCurrentPage, oldJobPage, refuseOldPage, refuseOldBidLine, refuseOldSchedule, refuseOldEntry,
   refuseOldSheet, payrollRev, oldPayrollPage, refuseOldPayrollRead,
 };

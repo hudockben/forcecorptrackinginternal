@@ -49,8 +49,10 @@
  *   T28 a Sales Tracking delete with the list busy: refused in plain words
  *   T29 the office corrects a submitted sale: the grid, the submitter's list
  *       and the mirror all take it, its price and every other row stay; two
- *       at once both land; a tab's save cannot put the old value back, not
- *       even one that lands around it; refusals change nothing
+ *       at once both land; a tab's change cannot put the old value back,
+ *       not even one that lands around it (since the Quarry page's build 1 a
+ *       Sales change is one op on one line, and a whole-list save from a tab
+ *       opened before that is refused); refusals change nothing
  *
  * Run: PG_TEST_URL=postgres://fct_test_user:test@localhost/<a test db> node scripts/test-blob-injections-sql.js
  *      Set the database up first — auth-schema.sql THEN neon-schema.sql.
@@ -197,14 +199,14 @@ async function fresh() {
 const FIELD = { companyCode: CO, userId: 9701, username: 'tqbfield', divisionRoles: { timesheet: 'level1' } };
 const OFFICE = { companyCode: CO, userId: 9702, username: 'tqboffice',
   divisionRoles: { timesheet: 'level1', payroll: 'level3', quarry: 'level3' } };
-async function call(handler, method, query, body, auth) {
+async function call(handler, method, query, body, auth, headers = {}) {
   AUTH = auth;
   const res = {
     statusCode: 200, body: null,
     setHeader() {}, status(c) { this.statusCode = c; return this; },
     json(b) { this.body = b; return this; }, end() { return this; },
   };
-  await handler({ method, query: query || {}, body: body || {}, headers: {} }, res);
+  await handler({ method, query: query || {}, body: body || {}, headers }, res);
   return res;
 }
 const HAUL = (over = {}) => Object.assign({
@@ -603,9 +605,16 @@ async function testShape() {
   const dustPage = fs.readFileSync(path.join(ROOT, 'dust.html'), 'utf8');
   const walksRow = src => /Object\.(keys|entries|values)\(\s*(r|e|row|entry|t)\s*\)/.test(src);
   const readsStamp = src => /\._(c|t|l|r|a|ab)\b|\[\s*['"]_(c|t|l|r|a|ab)['"]\s*\]/.test(src);
-  assert('T9 trucking.html\'s and dust.html\'s grids walk no row\'s keys, and no page reads a stamp',
+  // One stamp is read, since the Quarry page's build 1 (7B-2): a Sales line
+  // read from the server keeps its _l (the version it was read at) in
+  // normalizeSalesRow, and nowhere else on the page.
+  const salesNorm = fnSource(page, 'normalizeSalesRow');
+  assert('T9 trucking.html\'s and dust.html\'s grids walk no row\'s keys, and no page reads a stamp (but a Sales line\'s _l in normalizeSalesRow)',
     !walksRow(fnSource(truckPage, 'renderTrackingTab')) && !walksRow(fnSource(dustPage, 'renderTable'))
-      && !readsStamp(truckPage) && !readsStamp(dustPage) && !readsStamp(page));
+      && !readsStamp(truckPage) && !readsStamp(dustPage) && !readsStamp(page.replace(salesNorm, '')));
+  const kept = ctx.N.normalizeSalesRow(Object.assign({}, saleRow, { _c: 'x', _t: 'x', _r: 'x', _a: 'x', _ab: 'x', _l: 'y' }), { fromServer: true });
+  assert('T9 …a Sales line read from the server keeps its _l and no other stamp',
+    same(Object.keys(kept).filter(k => k.startsWith('_')), ['_l']) && kept._l === 'y', JSON.stringify(kept));
 }
 
 // ── T11, T12: the mirror and the list, interleaved ──────────────────────────
@@ -1205,13 +1214,19 @@ async function testSaleCorrection() {
   const rowOf = async id => (await blob(QS)).find(r => r.id === `qss-${id}-row`);
   const subOf = async id => (await q(`SELECT *, work_date::text AS d FROM quarry_sales_submissions WHERE id = $1`, [id]))[0];
   const mirrorOf = async id => (await q(`SELECT * FROM quarry_sales_entries WHERE company_code = $1 AND id = $2`, [CO, `qss-${id}-row`]))[0];
-  const savePage = rows => quiet(() => call(dataKey, 'PUT', { key: QS }, { value: rows }, OFFICE));
+  // Sales Tracking is saved one line at a time since the Quarry page's build
+  // 1 (7B-2): a change is an op on one line, sent with the page's build. A
+  // whole-list save is what a tab opened before that still sends.
+  let rid = 0;
+  const pageOp = body => quiet(() => call(dataKey, 'POST', { key: QS }, Object.assign({ rid: `tqb29.${process.pid}.${++rid}` }, body), OFFICE, { 'x-fct-page-rev': '1' }));
+  const oldTabSave = rows => quiet(() => call(dataKey, 'PUT', { key: QS }, { value: rows }, OFFICE));
 
   // The customer, on a sale the office has re-priced.
   let [a, b] = await setUp();
-  await savePage(strip(await blob(QS)).map(r => (r.id === `qss-${a}-row` ? Object.assign({}, r, { pricePerTon: 12.5 }) : r)));
+  let r = await pageOp({ op: 'set', id: `qss-${a}-row`, fields: { pricePerTon: 12.5 } });
+  assert('T29 the office prices a submitted sale with a page op', r.statusCode === 200 && r.body.ok, `${r.statusCode} ${JSON.stringify(r.body)}`);
   const before1 = await blob(QS);
-  let r = await correct(a, { customer_id: 'cus-test-2', customer_name: 'an old spelling' });
+  r = await correct(a, { customer_id: 'cus-test-2', customer_name: 'an old spelling' });
   let row = await rowOf(a), s = await subOf(a), m = await mirrorOf(a);
   assert('T29 the customer changes in Sales Tracking, spelled as the list has it',
     r.statusCode === 200 && r.body.ok && row.customerId === 'cus-test-2' && row.customerName === 'Second Customer', `${JSON.stringify(r.body)} ${JSON.stringify(row)}`);
@@ -1269,22 +1284,27 @@ async function testSaleCorrection() {
     r1.statusCode === 200 && r2.statusCode === 200 && row.customerId === 'cus-test-2' && row.tons === 21
       && s.customer_id === 'cus-test-2' && Number(s.tons) === 21 && Number(s.amount_charged) === 210, `${JSON.stringify(row)} ${JSON.stringify(s)}`);
 
-  // A tab open since before the correction saves its whole list.
+  // A tab open since before the correction, and from before build 1, saves
+  // its whole list: refused in the out-of-date words, nothing of it written.
   [a, b] = await setUp();
   const stale = strip(await blob(QS));
   await correct(a, { customer_id: 'cus-test-2', customer_name: 'Second Customer' });
-  r = await savePage(stale.map(x => (x.id === 'office-1' ? Object.assign({}, x, { pricePerTon: 11 }) : x)));
-  assert('T29 a tab opened before it saves its list: its own edit lands, the old customer does not come back',
+  const held2 = await blob(QS);
+  r = await oldTabSave(stale.map(x => (x.id === 'office-1' ? Object.assign({}, x, { pricePerTon: 11 }) : x)));
+  assert('T29 a tab opened before it (and before build 1) saves its list: refused with the reload words, the correction stays',
+    r.statusCode === 409 && r.body && r.body.error === 'Reload' && /This page is out of date, so the change was not saved\. Reload the page, then make the change again\./.test(r.body.detail)
+      && same(await blob(QS), held2) && (await rowOf(a)).customerId === 'cus-test-2', `${r.statusCode} ${JSON.stringify(r.body)} ${JSON.stringify(await rowOf(a))}`);
+  r = await pageOp({ op: 'set', id: 'office-1', fields: { pricePerTon: 11 } });
+  assert('T29 …a page of build 1 makes the same edit as one op: it lands, the old customer does not come back',
     r.statusCode === 200 && (await rowOf(a)).customerId === 'cus-test-2' && (await blob(QS)).find(x => x.id === 'office-1').pricePerTon === 11, `${r.statusCode} ${JSON.stringify(await rowOf(a))}`);
 
-  // The same save, with the correction landing after it read the stored list
+  // The same op, with the correction landing after it read the stored list
   // and just before it writes.
   [a, b] = await setUp();
-  const stale2 = strip(await blob(QS));
   let fired = beforeWriteOf(QS, async () => { await correct(a, { customer_id: 'cus-test-2', customer_name: 'Second Customer' }); });
-  r = await savePage(stale2.map(x => (x.id === 'office-1' ? Object.assign({}, x, { pricePerTon: 13 }) : x)));
+  r = await pageOp({ op: 'set', id: 'office-1', fields: { pricePerTon: 13 } });
   before = null;
-  assert('T29 a correction landing inside that save is kept, and so is the save (before: the old customer written back)',
+  assert('T29 a correction landing inside that op is kept, and so is the op (a whole save used to write the old customer back)',
     fired() && r.statusCode === 200 && (await rowOf(a)).customerId === 'cus-test-2' && (await blob(QS)).find(x => x.id === 'office-1').pricePerTon === 13,
     `${fired()} ${r.statusCode} ${JSON.stringify(await rowOf(a))}`);
 

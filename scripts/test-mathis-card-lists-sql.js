@@ -52,6 +52,7 @@
 
 const fs     = require('fs');
 const path   = require('path');
+const { yieldsToQuarryWords } = require('./lib/quarry-words-aside');
 const Module = require('module');
 const { execFileSync } = require('child_process');
 const { Pool } = require('pg');
@@ -876,7 +877,8 @@ async function guard() {
     for (const str of corpus) {
       let a;
       try { a = baseIntent.readIntent(str); } catch (err) { continue; }
-      if (flat(a) !== flat(asOfF0(intent.readIntent(str)))) diff.push(str);
+      const r = asOfF0(intent.readIntent(str));
+      if (flat(a) !== flat(r) && !yieldsToQuarryWords(str, a, r)) diff.push(str);   // 7B-0's quarry words aside
     }
     ok(`(guard) the intent reader: ${corpus.size} phrases from the Mathis suites read exactly as before${LATER.size ? ', the families added after F0 aside' : ''}`,
       corpus.size > 5000 && !diff.length, diff.slice(0, 5));

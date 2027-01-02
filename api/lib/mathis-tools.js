@@ -321,6 +321,7 @@ const LISTEN_LABEL = {
   branding: 'the report branding', 'safety-doc': 'Safety Center documents', 'sched-rows': 'the Scheduler board',
   timesheet: 'timesheet entries', fuel: 'fuel entries', 'fuel-vehicle': 'fuel vehicles',
   'fuel-match': 'fuel statement matches', driver: 'haul reports', qsales: 'quarry sale drafts',
+  'quarry-sales-lines': 'Sales Tracking lines',
   lists: 'Manage Lists and the supplier list',
   'cs-template': 'the Construction Schedule templates', scale: 'the Scale of Economy entries',
   'sched-booking': 'Scheduler bookings', crew: 'crews',

@@ -428,6 +428,16 @@ async function injectSalesRow(sql, companyCode, sub) {
     return { value: next, lifts: [row.id] };
   });
   await syncForKey(sql, companyCode, QUARRY_SALES_BLOB, done.value, done.version);
+  // The full sync above does nothing once a later write has moved the list
+  // on, and since Sales Tracking saves one line at a time no page save mirrors
+  // the whole list afterwards. So the sale's own row is mirrored by itself,
+  // tied to the row as this write made it (its `_t`): a later change of it is
+  // mirrored by the write that made that change.
+  const written = done.landed && Array.isArray(done.value) ? done.value.find(isMine) : null;
+  if (written) {
+    try { await syncOneQuarrySale(sql, companyCode, written); }
+    catch (err) { console.error('[quarry-sales] mirror of a submitted sale failed:', err.message); }
+  }
   return row;
 }
 
@@ -470,17 +480,24 @@ function correctionOf(body) {
  * office's price among it — left as it is. Returns the row, or null when the
  * grid no longer holds the sale (nothing is written).
  */
-async function correctSalesRow(sql, companyCode, submissionId, set) {
+async function correctSalesRow(sql, companyCode, submissionId, set, opts = {}) {
   const prefix = salesRowIdPrefix(submissionId);
   const isMine = r => r && typeof r === 'object' && String(r.id || '').startsWith(prefix);
   const patch = {};
   for (const [k, v] of Object.entries(set)) patch[GRID_KEYS[k]] = v;
 
-  const done = await injectBlob(sql, companyCode, QUARRY_SALES_BLOB, arr => (arr.some(isMine)
-    ? { value: arr.map(r => (isMine(r) ? stampChanged(Object.assign({}, r, patch)) : r)) }
-    : { write: false }));
+  const done = await injectBlob(sql, companyCode, QUARRY_SALES_BLOB, arr => {
+    // A Mathis card's correction (mathisExpectRow): only on the row as the
+    // card read it, else nothing is written and opts.changed says why.
+    opts.changed = false;
+    const cur = arr.find(isMine);
+    if (!cur) return { write: false };
+    if (opts.expect && rowPrint(cur) !== rowPrint(opts.expect)) { opts.changed = true; return { write: false }; }
+    return { value: arr.map(r => (isMine(r) ? stampChanged(Object.assign({}, r, patch)) : r)) };
+  });
   const row = done.landed ? done.value.find(isMine) : null;
   if (!row) return null;
+  opts.version = done.version || null;
   // The one row, not the list: syncForKey rewrites a mirror row per sale ever
   // made, which is a long time to wait on a changed customer. A failure here
   // is logged and no more, as after the grid's own save — the correction is
@@ -489,6 +506,25 @@ async function correctSalesRow(sql, companyCode, submissionId, set) {
   catch (err) { console.error('[quarry-sales] mirror of a corrected sale failed:', err.message); }
   return row;
 }
+
+/**
+ * A Mathis card's correction (api/lib/mathis-actions/kinds/quarry-lines.js)
+ * names the grid's row as the card read it: `req.mathis.expectRow`, an own
+ * property set on the request in-process only (lib/mathis-actions/invoke.js),
+ * never read from the body, a header or the query. It only makes the
+ * correction stricter: the row must still read so (the server's stamps
+ * aside) when the write lands, else nothing is written (409). The answer then
+ * also carries the row as written and its version, for the card's Undo.
+ */
+function mathisExpectRow(req) {
+  if (!req || !Object.prototype.hasOwnProperty.call(req, 'mathis')) return null;
+  const m = req.mathis;
+  if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
+  const e = m.expectRow;
+  return e && typeof e === 'object' && !Array.isArray(e) ? e : null;
+}
+const rowPrint = r => require('./lib/blob-entries').printOf(require('./lib/injected-stores').QUARRY_SALE, r, 'admin');
+const bareRow = r => Object.fromEntries(Object.entries(r).filter(([k]) => !require('./lib/blob-entries').STAMPS.includes(k)));
 
 /**
  * Take a submission's sale back out of Sales Tracking. Returns how many rows
@@ -811,7 +847,12 @@ const handleSales = async (req, res) => {
       // The grid first: it is the office's book, and the one write here that
       // can be refused (somebody saving it for the whole wait) — which then
       // leaves both sides as they were.
-      const row = await correctSalesRow(sql, companyCode, id, set);
+      const expectRow = mathisExpectRow(req);
+      const opts = expectRow ? { expect: expectRow } : {};
+      const row = await correctSalesRow(sql, companyCode, id, set, opts);
+      if (!row && opts.changed) {
+        return res.status(409).json({ error: 'Changed', detail: 'That sale changed in Sales Tracking since it was read, so nothing was changed.' });
+      }
       if (!row) return res.status(404).json({ error: 'That sale is no longer in Sales Tracking — it may have been removed.' });
 
       // Then the submission, so the scale house's list says the same. Only the
@@ -841,7 +882,8 @@ const handleSales = async (req, res) => {
         WHERE id = ${id} AND company_code = ${companyCode}
         RETURNING *
       ` : [];
-      return res.json({ ok: true, entry: updated ? dbToEntry(updated) : null });
+      const mine = expectRow ? { row: bareRow(row), version: opts.version || null } : {};
+      return res.json(Object.assign({ ok: true, entry: updated ? dbToEntry(updated) : null }, mine));
     }
 
     // ── DELETE ────────────────────────────────────────────────────────────
@@ -890,6 +932,10 @@ module.exports = (req, res) => withWaitBudget(() => handleSales(req, res));
 
 // Exposed for scripts/test-quarry-sales-submissions.js, which exercises the
 // parsing and completeness rules directly rather than through a fake request.
+// A Mathis card checks a correction before it is shown, with the words the
+// correction answers (api/lib/mathis-actions/kinds/quarry-lines.js).
+module.exports.correctionOf = correctionOf;
+
 module.exports._test = {
   FIELDS, MAX_TONS, MAX_PRICE, VALID_STATUSES,
   safeDate, safeInt, safeStr, parseTons, parsePrice, amountFrom, priced,

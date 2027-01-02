@@ -407,6 +407,9 @@ ROW_ALL.push(...DOCS8D_KINDS);
 // docs8 E: people tagged on a library file, and tags taken off (kinds/tags.js).
 const DOCS8E_KINDS = ['tag.add', 'tag.remove'];
 ROW_ALL.push(...DOCS8E_KINDS);
+// 7B-3: the quarry office's Sales Tracking lines (kinds/quarry-lines.js).
+const Q7B3_KINDS = ['quarry.sale.create', 'quarry.sale.edit', 'quarry.sale.delete', 'quarry.sale.restore'];
+ROW_ALL.push(...Q7B3_KINDS);
 ok('kinds/index.js holds the G1 to G6 kinds, and no other', ROW_ALL.every(k => rowKinds.isRowKind(k)) && Object.keys(rowKinds.KINDS).length === ROW_ALL.length,
   Object.keys(rowKinds.KINDS));
 ok('the registry lists them as row kinds, and its PO kinds stay purchase-order kinds',
@@ -786,7 +789,9 @@ ok('every row kind\'s records kind is one a page listens for', Object.values(row
   'fuel', 'fuel-vehicle', 'fuel-match', 'driver', 'qsales', 'lists', 'crm', 'cs-template', 'scale', 'sched-booking', 'crew', 'job', 'conschedule',
   'fin-settings',
   // docs8 B: the library's own message; its drawer reads it once docs8 F3 lands.
-  'lib'].includes(K.records)),
+  'lib',
+  // 7B-3: the Quarry page's Sales Tracking tab.
+  'quarry-sales-lines'].includes(K.records)),
   Object.values(rowKinds.KINDS).map(K => K.records));
 
 // ── PR 3, G2: a job's Documents, the Home tab's deadlines, the hours a work day ─
@@ -2028,7 +2033,11 @@ for (const [who, roles, extra, fams, dels, delKinds, want] of [
   ['a fuel login, haul words', { fuel: 'level1' }, null, ['driver'], [], null, []],
   ['Quarry Sales, sale words and a delete', { quarry_sales: 'level1' }, null, ['quarry-sales'], ['quarry-sales'], null,
     ['propose_sale_draft', 'propose_sale_draft_change', 'propose_sale_draft_delete']],
-  ['the quarry office, sale words', { quarry: 'admin' }, null, ['quarry-sales'], ['quarry-sales'], null, []],
+  // 7B-3: the quarry office's sale words are its Sales Tracking lines' cards (its own drafts stay Quarry Sales').
+  ['the quarry office, sale words', { quarry: 'admin' }, null, ['quarry-sales'], ['quarry-sales'], null,
+    ['propose_quarry_sale_line', 'propose_quarry_sale_line_change', 'propose_quarry_sale_line_delete']],
+  ['  …a draft\'s delete named: no line delete', { quarry: 'admin', quarry_sales: 'level1' }, null, ['quarry-sales'], ['quarry-sales'], { 'quarry-sales': ['qsales.delete'] },
+    ['propose_sale_draft', 'propose_sale_draft_change', 'propose_sale_draft_delete', 'propose_quarry_sale_line', 'propose_quarry_sale_line_change']],
   ['none of these, users.role admin', { turf: 'admin' }, { role: 'admin' }, ['fuel', 'fuel-admin', 'driver', 'quarry-sales'], ['fuel', 'fuel-admin', 'quarry-sales'], null, []],
 ]) {
   const got = ofG5(roles, extra, fams, dels, delKinds);

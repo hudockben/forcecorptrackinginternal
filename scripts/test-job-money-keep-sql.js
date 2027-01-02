@@ -968,10 +968,12 @@ async function testMathis() {
   // table, through its own module; the report logo (branding.logo) and a
   // Safety Center post are the branding's and the Safety Center's, as above.
   // A tag on a library file (docs8 E: tag.*) is the library's tag table,
-  // through its own module.
-  const KIND_RE = /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding|fuel|fueladmin|driver|qsales|list|supplier|crm|cs\.template|soe|job|bid|conschedule|fin|library|tag)\./;
+  // through its own module. A Sales Tracking line (7B-3: quarry.sale.*) is
+  // the quarry's Sales Tracking key, through the data handler (pinned below),
+  // or a scale-house sale's correction through Quarry Sales' own handler.
+  const KIND_RE = /^(po|docs|procurement|supplier-contacts|deadline|employees|vacation|custom-report|custom-schedule|autoreport|report-contact|branding|safety|sched|timesheet|payroll|coding|fuel|fueladmin|driver|qsales|quarry\.sale|list|supplier|crm|cs\.template|soe|job|bid|conschedule|fin|library|tag)\./;
   const kindsOk = list => list.length > 0 && list.every(k => KIND_RE.test(k) || k === 'equipment.hours-per-day');
-  assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline, hours a work day, office record, timesheet, fuel, haul report, quarry sale, Manage Lists, supplier list, CRM, construction template, Scale of Economy, job record, bid line, Mathis library or library tag one',
+  assert('every Mathis action kind is a purchase order, document, Procurement row, supplier contact, deadline, hours a work day, office record, timesheet, fuel, haul report, quarry sale, Sales Tracking line, Manage Lists, supplier list, CRM, construction template, Scale of Economy, job record, bid line, Mathis library or library tag one',
     kindsOk(kinds), JSON.stringify(kinds.filter(k => !KIND_RE.test(k) && k !== 'equipment.hours-per-day')));
   assert('  (control) a stray Construction Schedule kind named cs.row, or a cs.* kind beside the templates\', is not one of them',
     !kindsOk(kinds.concat('cs.row')) && !kindsOk(kinds.concat('cs.header')) && kindsOk(kinds.concat('cs.template.add')));
@@ -1015,6 +1017,11 @@ async function testMathis() {
       keys: s => /\nconst STATUS_LOG_KEY = 'fct_crm_status_log';\n/.test(s) },
     // Construction templates and Scale of Economy entries (PR 5 G8): one
     // entry's change POSTed to the division's templates or scale key.
+    // The quarry office's Sales Tracking lines (7B-3): up to ten lines' ops
+    // POSTed to Sales Tracking's key alone (quarry-entries.js), never a job's.
+    { file: KS + 'quarry-lines.js', line: /^const DATA = 'data\/\[key\]';$/,
+      keys: s => /\nconst KEY = 'fct_quarry_sales';\n/.test(s) && (s.match(/\bDATA\b[^\n]*/g) || []).length === 2
+        && /\nconst call = body => \(\{ handler: DATA, method: 'POST', query: \{ key: KEY \}, body \}\);\n/.test(s) },
     { file: KS + 'templates.js', line: /^return \{ handler: 'data\/\[key\]', method: 'POST', query: \{ key \}/,
       keys: s => (s.match(/\bkey = [^;`]+;/g) || []).every(x => x === 'key = tplKeyOf(d);' || x === 'key = scaleKeyOf(d);')
         && T8.TPL_DIVS.every(d => /^fct_([a-z]+_)?conschedule_templates$/.test(T8.tplKeyOf(d)))
@@ -1091,7 +1098,7 @@ async function testMathis() {
     return { ok: !bad.length && counts.every(n => n === 1) && !keysBad.length, bad, counts, keysBad: keysBad.map(r => r.file) };
   }
   const calls = callsOk(dataUses, srcOf);
-  assert('the data handler is run for the Scheduler board\'s rows, a division\'s lists, the CRM\'s keys, the templates and Scale of Economy keys, the Scheduler\'s bookings and crews keys, and a job\'s own record alone, each by its one call line and its own keys',
+  assert('the data handler is run for the Scheduler board\'s rows, a division\'s lists, the CRM\'s keys, the templates and Scale of Economy keys, the Scheduler\'s bookings and crews keys, Sales Tracking\'s key, and a job\'s own record alone, each by its one call line and its own keys',
     calls.ok, JSON.stringify(calls) + ' | ' + dataUses.join(' | '));
   // The table stays red for what it is there to catch.
   const jobsFile = KS + 'jobs.js';

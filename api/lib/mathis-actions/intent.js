@@ -41,6 +41,9 @@ const VERB_RE = new RegExp('\\b(?:' + CHANGE_VERBS.map(v => v.replace(/e$/, ''))
 const NOUN_RE = /\b(?:p\.?\s?o\.?s?|purchase[\s-]+orders?|orders?|deliver(?:y|ies)|invoices?|tickets?)\b|\bpo[\s#-]*\d+\b/i;
 // A change order is another record (a job's), and "change" there is no verb.
 const NOT_OURS_RE = /\bchange[\s-]+orders?\b/gi;
+// 7B-0: a scale ticket or a weigh ticket is a scale-house sale's, never a
+// purchase order (read as one word, as a change order is).
+const SCALE_TICKET_RE = /\b(?:scale|weigh)[\s-]*tickets?\b/gi;
 // Questions: about how the screen works, or about the records themselves
 // ("who", "which", "did", "show", "how many"...). A request phrased as a
 // question to Mathis ("can you", "could you", "would you", "please") is not
@@ -71,6 +74,18 @@ const PO_DELETE_KINDS = ['po.delete', 'po.delivery.delete'];
 // tools only with a delete word. Nothing else about the turn opens a family.
 // G5: a fill-up, its gallons or the fuel itself.
 const FUEL_NOUN = /\bfuel(?:ed|ing)?\b|\bfill[\s-]?ups?\b|\bgallons?\b|\bdiesel\b/i;
+// 7B-0: the Quarry page's own lines (Sales Tracking, Daily Tracking,
+// Crushing), a pit and the scale house. No family changes them yet: the
+// families below that read the same words (crew bookings, fuel, a driver's
+// haul report, the Scale of Economy, the job divisions' Manage Lists) yield
+// to them, so such a request opens nothing rather than the wrong card.
+const QUARRY_LINE_WORDS = /\bcrush(?:er|ing)\b|\bquarry\b|\bpits?\b|\bscale[\s-]*house\b|\bsales?\s+tracking\b|\bdaily\s+tracking\b/i;
+// …a crusher's or a tracking line's words, beside a driver's loads and tons
+// (a driver hauls from a pit or the quarry, so those two stay the driver's).
+const QUARRY_NOT_DRIVER = /\bcrush(?:er|ing)\b|\bscale[\s-]*house\b|\bsales?\s+tracking\b|\bdaily\s+tracking\b/i;
+// …and one's own fuel record named as one (a fill-up at the pit is still a
+// fuel entry).
+const FUEL_RECORD_NAMED = /\b(?:fuel|gas|diesel)\s+(?:entr(?:y|ies)|drafts?|submissions?|receipts?|logs?)\b|\bfill[\s-]?ups?\b|\bmy\s+fuel\b|\bvehicles?\b|\bvins?\b|\bstatements?\b|\bsaved\s+match(?:es)?\b|\bmatch(?:es)?\s+lines?\b/i;
 const FAMILY_NOUNS = {
   // Turf Procurement: the sheet and its columns.
   procurement: /\bprocurement\b|\bmaterials?\s+list\b|\bsca\b|\bsub-?contractor\s+agreements?\b|\bquote\s*(?:#|no\b\.?|numbers?\b)|\blead[\s-]+times?\b|\bdates?\s+(?:needed|ordered|delivered)\b/i,
@@ -126,6 +141,19 @@ const FAMILY_NOUNS = {
   'pick-list': { test: t => pickListNamed(t) },
   supplier: { test: t => supplierNamed(t) },
 };
+// 7B-3: a Sales Tracking line on the Quarry page, in the office's words: a
+// line, row or entry of Sales Tracking (or anything put on, taken off or
+// changed in Sales Tracking), a scale or weigh ticket, a scale
+// house sale, load or submission, or a sale named by its day or its customer
+// ("Tuesday's sale", "Sample Customer A's sale"). They open the same family
+// as one's own sale drafts: each tool is offered where its kind's policy lets
+// the login change it (the office's lines at any Quarry level, one's drafts
+// with Quarry Sales).
+const SALES_LINE_NOUNS = /\bsales?\s+tracking\s+(?:lines?|rows?|entr(?:y|ies)|tab)\b|\b(?:on|in|from|of|to|into|off)\s+(?:the\s+)?sales?\s+tracking\b|\b(?:scale|weigh)[\s-]*tickets?\b|\bscale[\s-]*house\s+(?:sales?|submissions?|loads?|tickets?)\b|\b(?:mon|tues|wednes|thurs|fri|satur|sun)day(?:'s|s')\s+(?:[\w#'\/-]+\s+){0,2}?sales?\b(?!\s+(?:reps?|role|level|logins?|team|tax|orders?|tracking|people|person)\b)|\b[A-Za-z0-9][\w.&-]*(?:'s|s')\s+sales?\b(?!\s+(?:reps?|role|level|logins?|team|tax|orders?|tracking|people|person|pipeline|figures?|numbers?|reports?|totals?|goals?|targets?)\b)/i;
+{
+  const DRAFT_NOUNS = FAMILY_NOUNS['quarry-sales'];
+  FAMILY_NOUNS['quarry-sales'] = new RegExp(`${DRAFT_NOUNS.source}|${SALES_LINE_NOUNS.source}`, 'i');
+}
 // Manage Lists (G6): a list by its name (field types, job classes, infill
 // types, cost codes, the employee or equipment list, the roster, Manage
 // Lists itself), an employee's prevailing or non-prevailing rate, or a
@@ -139,6 +167,9 @@ const PICK_LIST_UNIT_COST = /\bunit[\s-]+costs?\b/i;
 const PICK_LIST_MACHINE = /\b(?:equipment|machines?)\b/i;
 const PICK_LIST_NOT = /\bcrew\s+(?:list|roster)\b|\bscheduler\b|\bmy\s+(?:[\w'-]+\s+){0,2}?rates?\b|\btime\s*-?\s*sheets?\b|\btime\s+entr|\bpayroll\b|\bbids?\b|\bdaily\b|\bcrm\b|\bprocurement\b|\brows?\b|\blines?\b|\bp\.?o\.?s?\b|\bpurchase[\s-]+orders?\b|\bpo[\s#-]*\d+\b|\borders?\b|\bdeliver(?:y|ies)\b|\binvoices?\b|\btickets?\b/i;
 function pickListNamed(t) {
+  // 7B-0: the Quarry page's lists ("the quarry employee list", "the pit's
+  // equipment list") are not a job division's Manage Lists.
+  if (/\bquarry\b|\bpits?\b/i.test(t)) return false;
   if (PICK_LIST_NAMED.test(t)) return true;
   if (PICK_LIST_NOT.test(t) || payrollNamed(t)) return false;
   return PICK_LIST_NOUN.test(t) || (PICK_LIST_UNIT_COST.test(t) && PICK_LIST_MACHINE.test(t));
@@ -361,8 +392,13 @@ function familyNamed(f, g, ctx) {
   if (f === 'timesheet' && (FUEL_NOUN.test(g) || FAMILY_NOUNS['quarry-sales'].test(g)) && !TS_NAMED_RE.test(g)) return false;
   // A sale's tons and loads are a sale's; hours are a timesheet's (a haul report has none).
   if (f === 'driver' && (FAMILY_NOUNS['quarry-sales'].test(g) || TS_NAMED_RE.test(g) || /\bhours?\b/i.test(g))) return false;
+  // …and a crushing line's loads and tons are the Quarry page's (7B-0).
+  if (f === 'driver' && QUARRY_NOT_DRIVER.test(g)) return false;
   // Fuel on a purchase order is the order's.
   if ((f === 'fuel' || f === 'fuel-admin') && G5_PO_RE.test(g)) return false;
+  // Fuel on a crushing or daily tracking line is the Quarry page's (7B-0),
+  // unless one's own fuel record is named.
+  if ((f === 'fuel' || f === 'fuel-admin') && QUARRY_LINE_WORDS.test(g) && !FUEL_RECORD_NAMED.test(g)) return false;
   if (f === 'report-contact' && !SUPPLIER_NAMED_RE.test(g) && FAMILY_NOUNS['supplier-contact'].test(g)) return true;
   // A report contact named as one is never a supplier's.
   if (f === 'supplier-contact' && !SUPPLIER_NAMED_RE.test(g) && FAMILY_NOUNS['report-contact'].test(g)) return false;
@@ -386,7 +422,9 @@ const RECORD_NOUNS = {
   // G5. A haul's report is never deleted from chat (the driver page has no delete).
   fuel: new Set(FUEL_ENTRY_WORDS),
   'fuel-admin': new Set(FUEL_ENTRY_WORDS.concat(['vehicle', 'vehicles', 'truck', 'trucks', 'match', 'matches', 'statement', 'statements'])),
-  'quarry-sales': new Set(['sale', 'sales', 'draft', 'drafts', 'entry', 'entries', 'ticket', 'tickets']),
+  // 7B-3: a Sales Tracking line too (a line, row, load or scale-house submission).
+  'quarry-sales': new Set(['sale', 'sales', 'draft', 'drafts', 'entry', 'entries', 'ticket', 'tickets', 'line', 'lines', 'row', 'rows', 'load', 'loads',
+    'submission', 'submissions', 'scaleticket']),
   // G6: an entry of a Manage Lists list ("the Synthetic field type", "cost
   // code 02-100"), a supplier.
   'pick-list': new Set(['entry', 'entries', 'type', 'types', 'class', 'classes', 'code', 'codes']),
@@ -602,11 +640,28 @@ function fuelAdminDeleteKinds(o) {
   return k;
 }
 
+/**
+ * 7B-3: which of the quarry-sales deletes the object names: one's own sale
+ * draft (the Quarry Sales form's), or a Sales Tracking line (a line, row,
+ * load or scale ticket, or a sale named with Sales Tracking or the scale
+ * house). Both when it names neither, or both (a bare "ticket" or
+ * "submission" is either).
+ */
+const SALES_DELETE_KINDS = ['qsales.delete', 'quarry.sale.delete'];
+const SALES_LINE_HEAD = /^(?:lines?|rows?|loads?|scaleticket)$/;
+function salesDeleteKinds(o) {
+  const draft = o.obj.some(x => /^drafts?$/.test(x));
+  const line = o.obj.some(x => SALES_LINE_HEAD.test(x)) || /\bsales?\s+tracking\b|\bscale[\s-]*house\b/.test(o.w.slice(o.i).join(' '));
+  if (draft && !line) return ['qsales.delete'];
+  if (line && !draft) return ['quarry.sale.delete'];
+  return SALES_DELETE_KINDS;
+}
+
 // The word before a record noun that says whose record it is, where two
 // families keep the noun: "the procurement entry", "the fuel entry", "the
 // sale draft", "the timesheet draft". Fuel's and the fuel office's records
 // are the same entries, as a supplier's and a report's contacts share a noun.
-const HEAD_OWNER = { procurement: /^procurement$/, timesheet: /^(?:timesheets?|time)$/, fuel: /^fuel$/, 'fuel-admin': /^fuel$/, 'quarry-sales': /^(?:sales?|quarry)$/ };
+const HEAD_OWNER = { procurement: /^procurement$/, timesheet: /^(?:timesheets?|time)$/, fuel: /^fuel$/, 'fuel-admin': /^fuel$/, 'quarry-sales': /^(?:sales?|quarry|tracking|house|scale|weigh)$/ };
 const SIBLING = { fuel: 'fuel-admin', 'fuel-admin': 'fuel', 'supplier-contact': 'report-contact', 'report-contact': 'supplier-contact' };
 /**
  * Does the object's head name a record of another family typed in the
@@ -638,6 +693,7 @@ function deleteTargets(text, families) {
     out.add(f);
     if (f === 'report') kinds.report = [...new Set((kinds.report || []).concat(reportDeleteKinds(o)))];
     if (f === 'fuel-admin') kinds[f] = [...new Set((kinds[f] || []).concat(fuelAdminDeleteKinds(o)))];
+    if (f === 'quarry-sales') kinds[f] = [...new Set((kinds[f] || []).concat(salesDeleteKinds(o)))];
   };
   for (const o of deleteObjects(joinScaleName(text))) {
     const { w, i, obj, head, p, container, containerHead, only } = o;
@@ -708,6 +764,8 @@ function deleteTargets(text, families) {
       if (obj.some(x => nouns.has(x)) || (CONTAINER_RE[f] && CONTAINER_RE[f].test(rest))) add(f, o);
     }
   }
+  // 7B-3: a quarry sale named as neither a draft nor a Sales Tracking line keeps both deletes, as before.
+  if (kinds['quarry-sales'] && SALES_DELETE_KINDS.every(k => kinds['quarry-sales'].includes(k))) delete kinds['quarry-sales'];
   return { families: families.filter(f => out.has(f)), kinds };
 }
 function deleteFamilies(text, families) {
@@ -731,7 +789,7 @@ const FAMILY_KINDS = {
   fuel: ['fuel.delete-draft'],
   'fuel-admin': ['fueladmin.delete', 'fuel.vehicle.delete', 'fuel.match.delete'],
   driver: [],
-  'quarry-sales': ['qsales.delete'],
+  'quarry-sales': ['qsales.delete', 'quarry.sale.delete'],
   'pick-list': ['list.entry.delete'],
   supplier: ['supplier.delete'],
 };
@@ -848,8 +906,13 @@ const TPL_SAVE = /\b(?:sav(?:e|es|ing)|keep(?:s|ing)?|stor(?:e|es|ing)|cop(?:y|i
 const SCALE_NAMED = /\bscale[\s-]+of[\s-]+econom(?:y|ies)\b|\beconom(?:y|ies)[\s-]+of[\s-]+scale\b|\bsoe\b|\bscale\s+(?:entr(?:y|ies)|tab)\b/i;
 const SCALE_UNITS = /\bunits?\b(?![\s-]*(?:costs?|prices?)\b)/i;
 const SCALE_ENTRY = /\bentr(?:y|ies)\b/i;
+// 7B-0: "the scale entry for <customer>", "22 tons on the scale entry": a
+// scale-house sale's, not the Scale of Economy's, unless that is named.
+const SCALE_SOE_NAMED = /\bscale[\s-]+of[\s-]+econom(?:y|ies)\b|\beconom(?:y|ies)[\s-]+of[\s-]+scale\b|\bsoe\b|\bscale\s+tab\b/i;
+const SCALE_HOUSE_WORDS = /\bcustomers?\b|\btons?\b|\bsales?\b|\bpits?\b|\bscale[\s-]*house\b|\bquarry\b/i;
 function scaleNamed(t) {
-  return SCALE_NAMED.test(t) && (!SCALE_UNITS.test(t) || SCALE_ENTRY.test(t));
+  if (!SCALE_NAMED.test(t) || (SCALE_UNITS.test(t) && !SCALE_ENTRY.test(t))) return false;
+  return SCALE_SOE_NAMED.test(t) || !SCALE_HOUSE_WORDS.test(t);
 }
 // The "of" inside the Scale of Economy's name is no preposition: read as one
 // word, "the Scale of Economy entry for 2100" is an entry's delete, as "the
@@ -931,7 +994,14 @@ const SB_CREW = /\bcrews?\b(?!\s*(?:'s\s+)?(?:lists?|rosters?|time\s*-?\s*sheets
 const SB_ON = /\b(?:(?:re-?)?book(?:s|ing)?|put|puts|putting|schedul(?:e|es|ing)|assign(?:s|ing)?|send|sends|sending)\s+(?!me\b|us\b|in\b|it\s+in\b|out\b|a\s+(?:meeting|call|room|flight|hotel|trip)\b)(?:[^.?!]|\.(?=\S)){1,80}?\b(?:on|onto|to|at|for)\s+(?!(?:the\s+)?(?:scheduler|board)\b)/i;
 const SB_MOVE = /\bmov(?:e|es|ing)\b(?:[^.?!]|\.(?=\S)){1,80}?\bfrom\b(?:[^.?!]|\.(?=\S)){1,80}?\bto\b/i;
 const SB_OFF = /\b(?:take|takes|taking|pull|pulls|pulling|remove|removes|removing|delete|deletes|deleting)\s+(?!me\b|us\b|a\s+look\b)(?:[^.?!]|\.(?=\S)){1,60}?\b(?:off|from)\s+(?!(?:the\s+)?(?:scheduler|board)\b)/i;
-const SB_NOT = /\btime\s*-?\s*sheets?\b|\btime\s+(?:entr(?:y|ies)|cards?)\b|\bhaul(?:s|ing|ed)?\b|\bdispatch(?:es|ing)?\b|\btons?\b|(?<!\bpaid\s)\btime\s+off\b|\bdays?\s+off\b|\bvacations?\b|\bpto\b|\bsick\b|\bconstruction\s+schedules?\b|\btemplates?\b|\bcrew\s+lists?\b|\bmeetings?\b/i;
+// 7B-0: the Quarry page's words (QUARRY_LINE_WORDS, written out here: SB_NOT
+// is read as it stands), a scale entry or ticket (the Scale of Economy's, or
+// a scale-house sale's) and a person's hours ("8 hours on the loader"): a
+// booking has days and half days, never hours. A machine's name ("Test Loader
+// 10") is still booked. Daily Tracking only as a line, row or entry: a job's
+// booking that also asks to "update daily tracking" is still a booking (the
+// job pages keep a Daily Tracking too).
+const SB_NOT = /\btime\s*-?\s*sheets?\b|\btime\s+(?:entr(?:y|ies)|cards?)\b|\bhaul(?:s|ing|ed)?\b|\bdispatch(?:es|ing)?\b|\btons?\b|(?<!\bpaid\s)\btime\s+off\b|\bdays?\s+off\b|\bvacations?\b|\bpto\b|\bsick\b|\bconstruction\s+schedules?\b|\btemplates?\b|\bcrew\s+lists?\b|\bmeetings?\b|\bcrush(?:er|ing)\b|\bquarry\b|\bpits?\b|\bscale[\s-]*house\b|\bsales?\s+tracking\b|\bdaily\s+tracking\s+(?:lines?|rows?|entr(?:y|ies))\b|\bscale\s+entr(?:y|ies)\b|\bscaleticket\b|\b\d+(?:\.\d+)?\s*(?:hours?|hrs?)\b/i;
 // The families before this one, by name (read through FAMILY_NOUNS, so F0's
 // pick list is its own): the families added after it (PR 4's job and planner,
 // whose words weigh this one's) are never read here, so a phrase reads as it
@@ -1721,7 +1791,7 @@ const UPDATE_ME_RE = /\b(updates?)\s+(me|us)\b/gi;
 function gateText(message) {
   // A change order is a job's bid line's (PR 4 G4: the bid-line family reads
   // it as one word); never a purchase order, nor "change" as a verb.
-  return textOf(message).replace(NOT_OURS_RE, ' changeorder ').replace(NOUN_USE_RE, '$1 _').replace(UPDATE_ME_RE, '_ $2');
+  return textOf(message).replace(NOT_OURS_RE, ' changeorder ').replace(SCALE_TICKET_RE, ' scaleticket ').replace(NOUN_USE_RE, '$1 _').replace(UPDATE_ME_RE, '_ $2');
 }
 
 /**

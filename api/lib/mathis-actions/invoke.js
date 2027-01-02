@@ -24,9 +24,11 @@
 
 // The page build Mathis's requests carry: the floor every page handler
 // accepts, raised to the build of the pages that change a list one entry at a
-// time (MIN_LIST_REV, 8), which POST /api/data/<key> asks of every caller.
-const { MIN_PAGE_REV, MIN_LIST_REV } = require('../page-rev');
-const PAGE_REV = String(Math.max(MIN_PAGE_REV, MIN_LIST_REV));
+// time (MIN_LIST_REV, 8), which POST /api/data/<key> asks of every caller,
+// and to every Quarry page floor (MIN_QUARRY_REV, 7B), so that no later raise
+// of one of them shuts Mathis out.
+const { MIN_PAGE_REV, MIN_LIST_REV, MIN_QUARRY_REV } = require('../page-rev');
+const PAGE_REV = String(Math.max(MIN_PAGE_REV, MIN_LIST_REV, ...Object.values(MIN_QUARRY_REV || {})));
 const MATHIS_CALL = Symbol.for('fct.mathis-call');
 
 // Required lazily: the handlers pull in the database driver, and a unit test
@@ -140,4 +142,4 @@ async function invoke(name, { method, query, body, authorization, mathis }) {
   return { status: res.statusCode, body: res.body };
 }
 
-module.exports = { invoke, fakeRes, HANDLERS };
+module.exports = { invoke, fakeRes, HANDLERS, PAGE_REV };

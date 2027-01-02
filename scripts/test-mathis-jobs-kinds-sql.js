@@ -40,6 +40,7 @@
 
 const fs     = require('fs');
 const path   = require('path');
+const { yieldsToQuarryWords } = require('./lib/quarry-words-aside');
 const vm     = require('vm');
 const Module = require('module');
 const { execFileSync } = require('child_process');
@@ -1504,7 +1505,8 @@ async function guard() {
     ok('every row tool before G2 unchanged (kind, family, homes, description, schema)', !changedT.length, changedT);
     ok('…and G2\'s three tools are added', same(addedT.slice().sort(), Object.keys(G2_TOOLS).sort()), addedT);
     ok('the families: those before, in their order, then job and planner (then the later lanes\')', same(now.families.slice(0, base.families.length), base.families)
-      && same(now.families.slice(base.families.length), ['job', 'planner'].concat(later.families.filter(f => !['job', 'planner'].includes(f)))), now.families);
+      // (a later lane's kinds in a family there before, 7B-3's Sales Tracking lines in quarry-sales, add no family)
+      && same(now.families.slice(base.families.length), ['job', 'planner'].concat(later.families.filter(f => !['job', 'planner'].includes(f) && !base.families.includes(f)))), now.families);
     ok('the records kinds: those before, then job', base.records && same(now.records.slice(0, base.records.length), base.records)
       && same(now.records.slice(base.records.length), ['job']), now.records);
     ok('the purchase-order tools unchanged', same(now.poTools, base.poTools));
@@ -1527,7 +1529,8 @@ async function guard() {
     for (const str of corpus) {
       let a;
       try { a = baseIntent.readIntent(str); } catch (err) { continue; }
-      if (flat(a) !== flat(strip(intent.readIntent(str)))) diff.push(str);
+      const r = strip(intent.readIntent(str));
+      if (flat(a) !== flat(r) && !yieldsToQuarryWords(str, a, r)) diff.push(str);   // 7B-0's quarry words aside
     }
     ok(`the intent reader: ${corpus.size} phrases from the Mathis suites read as before, the families added since aside`, corpus.size > 5000 && !diff.length, diff.slice(0, 5));
     ok('…the delete kinds unchanged (G2 adds none; the later groups\' own aside)', same(baseIntent.DELETE_KINDS, intent.DELETE_KINDS.filter(k => !later.kinds.includes(k))));

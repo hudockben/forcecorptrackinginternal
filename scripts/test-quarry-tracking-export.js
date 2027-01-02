@@ -27,7 +27,10 @@
  *   - the repair loop the Delete N Rows dialog suggests — Download, delete,
  *     re-upload — brings every row back as it was: identical loads, rows with
  *     blank cells, Payroll / Quarry Sales form rows (updated in place, never
- *     copied); impossible dates are refused, and named before the delete
+ *     copied); impossible dates are refused, and named before the delete.
+ *     Sales Tracking's lines go to a stand-in for the server that keeps them
+ *     one line at a time (7B-2): a deleted Sales row comes back under a new
+ *     Row ID, as the server keeps a deleted id deleted
  *
  * No DB, server or browser required.
  */
@@ -124,13 +127,84 @@ const BLOBS = {
 };
 
 // ── Harness ────────────────────────────────────────────────────────────────
+// Sales Tracking's lines as the server keeps them (api/lib/quarry-entries.js):
+// the Quarry page changes them one line at a time, or several all or nothing
+// (Delete N Rows, Bulk Upload), never by a whole save (7B-2). A line deleted
+// stays deleted: an add naming its id is refused, and which-removed names it.
+const SALES_SERVER = { version: 1, n: 0, removed: new Map() };
+const salesAnswer = (status, body) => ({ status, body });
+function salesOne(rows, op) {
+  const at = id => rows.findIndex(r => String(r.id) === String(id));
+  const form = id => String(id).startsWith('qss-');
+  if (op.op === 'add') {
+    const id = String(op.id || (op.row && op.row.id) || `srv-${++SALES_SERVER.n}`);
+    if (form(id)) return salesAnswer(403, { error: 'Forbidden', detail: 'A form sale is added by the Quarry Sales form.' });
+    if (at(id) >= 0) return salesAnswer(409, { error: 'Refused', detail: 'That entry is already in the list, so nothing was added.' });
+    if (SALES_SERVER.removed.has(id)) return salesAnswer(409, { error: 'Refused', detail: 'That entry was removed, so it was not added again.' });
+    const row = Object.assign({}, op.row, { id });
+    rows.push(row);
+    return salesAnswer(200, { op: 'add', id, row: Object.assign({}, row) });
+  }
+  if (op.op === 'set') {
+    const i = at(op.id);
+    if (i < 0) return salesAnswer(409, { error: 'Gone', detail: 'That line is no longer in the list.' });
+    if (form(op.id) && Object.keys(op.fields || {}).some(f => f !== 'pricePerTon')) {
+      return salesAnswer(403, { error: 'Forbidden', detail: 'A form sale is corrected through its submission.' });
+    }
+    Object.assign(rows[i], op.fields || {});
+    return salesAnswer(200, { op: 'set', id: String(op.id), row: Object.assign({}, rows[i]) });
+  }
+  if (op.op === 'remove') {
+    const i = at(op.id);
+    if (i < 0) return salesAnswer(409, { error: 'Gone', detail: 'That line is no longer in the list.' });
+    if (form(op.id)) return salesAnswer(403, { error: 'Forbidden', detail: 'A form sale is removed with its submission.' });
+    SALES_SERVER.removed.set(String(op.id), rows[i]);
+    rows.splice(i, 1);
+    return salesAnswer(200, { op: 'remove', id: String(op.id), row: null });
+  }
+  return salesAnswer(400, { error: 'Bad request', detail: `no ${op.op} here` });
+}
+function salesPost(blobs, body) {
+  if (body.op === 'which-removed') {
+    return salesAnswer(200, { ok: true, removed: (body.ids || []).filter(id => SALES_SERVER.removed.has(String(id))) });
+  }
+  if (Array.isArray(body.ops)) {
+    if (body.read && body.read !== SALES_SERVER.version) {
+      return salesAnswer(409, { error: 'Conflict', detail: 'Entries were changed since this list was read, so nothing was saved. Read the list again, then make the change again.' });
+    }
+    const rows = blobs.fct_quarry_sales.map(r => Object.assign({}, r));
+    const removedBefore = new Map(SALES_SERVER.removed);
+    const results = [];
+    for (const op of body.ops) {
+      const a = salesOne(rows, op);
+      if (a.status !== 200) { SALES_SERVER.removed = removedBefore; return a; }
+      results.push(a.body);
+    }
+    blobs.fct_quarry_sales.splice(0, Infinity, ...rows);
+    SALES_SERVER.version++;
+    return salesAnswer(200, { ok: true, results, version: SALES_SERVER.version });
+  }
+  const a = salesOne(blobs.fct_quarry_sales, body);
+  if (a.status !== 200) return a;
+  SALES_SERVER.version++;
+  return salesAnswer(200, Object.assign({ ok: true }, a.body, { version: SALES_SERVER.version }));
+}
+
 function stubFetch(blobs) {
   return async (url, init) => {
     const m = /\/api\/data\/([^?]+)/.exec(String(url));
     const key = m ? decodeURIComponent(m[1]) : '';
+    const reply = (status, body) => ({ ok: status < 300, status, json: async () => body, text: async () => JSON.stringify(body) });
     if (m && (!init || !init.method || init.method === 'GET')) {
-      return { ok: true, status: 200, json: async () => ({ value: Object.prototype.hasOwnProperty.call(blobs, key) ? blobs[key] : null }), text: async () => '' };
+      const has = Object.prototype.hasOwnProperty.call(blobs, key);
+      if (key === 'fct_quarry_sales') return reply(200, { value: JSON.parse(JSON.stringify(blobs[key])), version: SALES_SERVER.version });
+      return { ok: true, status: 200, json: async () => ({ value: has ? blobs[key] : null }), text: async () => '' };
     }
+    if (key === 'fct_quarry_sales' && init && init.method === 'POST') {
+      const a = salesPost(blobs, JSON.parse(init.body));
+      return reply(a.status, a.body);
+    }
+    if (key === 'fct_quarry_sales') return reply(409, { error: 'Refused', detail: 'Sales Tracking is saved one line at a time.' });
     return { ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '' };
   };
 }
@@ -644,12 +718,19 @@ async function main() {
   console.log('\n— Round trip · Sales —');
   win.setYearFilter('sales', '2026');
   win.eval("msSet('location', 'sales').clear(); msSet('location', 'sales').add('Homer City'); msApply('sales', 'location');");
-  // Two real loads that look alike, and a form sale the office hasn't priced.
-  win.eval(`
-    salesRows.push(normalizeSalesRow({ id: 'twin-a', date: '2026-11-22', locationName: 'Homer City', employeeName: 'Nick Detwiler', customerName: 'Kunkle Excavating', productName: '2B', tons: 12, payment: 'Cash', pricePerTon: 14.5 }));
-    salesRows.push(normalizeSalesRow({ id: 'twin-b', date: '2026-11-22', locationName: 'Homer City', employeeName: 'Nick Detwiler', customerName: 'Kunkle Excavating', productName: '2B', tons: 12, payment: 'Cash', pricePerTon: 14.5 }));
-    salesRows.push(normalizeSalesRow({ id: 'qss-42-row', date: '2026-11-22', locationName: 'Homer City', employeeName: 'Jaimie Boring', customerName: 'Force Turf Solutions', productName: '6-', tons: 8, payment: 'Credit', pricePerTon: '' }));
-    renderSales(true);`);
+  // Two real loads that look alike, and a form sale the office hasn't priced,
+  // stored on the server: Sales Tracking is read from it and changed there a
+  // line at a time, or several all or nothing (7B-2).
+  BLOBS.fct_quarry_sales.push(
+    { id: 'twin-a', date: '2026-11-22', locationName: 'Homer City', employeeName: 'Nick Detwiler', customerName: 'Kunkle Excavating', productName: '2B', tons: 12, payment: 'Cash', pricePerTon: 14.5 },
+    { id: 'twin-b', date: '2026-11-22', locationName: 'Homer City', employeeName: 'Nick Detwiler', customerName: 'Kunkle Excavating', productName: '2B', tons: 12, payment: 'Cash', pricePerTon: 14.5 },
+    { id: 'qss-42-row', date: '2026-11-22', locationName: 'Homer City', employeeName: 'Jaimie Boring', customerName: 'Force Turf Solutions', productName: '6-', tons: 8, payment: 'Credit', pricePerTon: '' });
+  SALES_SERVER.version++;
+  await win.refreshSales();
+  const until = async (fn, ms = 3000) => { const end = Date.now() + ms; while (!fn() && Date.now() < end) await sleep(25); return fn(); };
+  const serverIds = () => BLOBS.fct_quarry_sales.map(r => String(r.id)).sort();
+  // A row as the importer compares it, without its id.
+  const sigOf = r => { const o = Object.assign({}, r); delete o.id; return JSON.stringify(o); };
   {
     const before = rowsOf(win, 'sales');
     const csv = (await download(win, 'sales', 'csv')).buf.toString('utf8');
@@ -660,11 +741,14 @@ async function main() {
     assert('…so there is nothing to import', doc.getElementById('salesUploadConfirm').disabled);
 
     win.__confirms.length = 0;
-    win.deleteFilteredRows('sales');
+    await win.deleteFilteredRows('sales');
     eq('sales: Delete N Rows takes the hand-entered rows on screen, not the form sales',
       rowsOf(win, 'sales').map(r => r.id).sort(), ['qss-41-row', 'qss-42-row', 's5', 's6']);
+    eq('…on the server too', serverIds(), ['qss-41-row', 'qss-42-row', 's5', 's6']);
     assert('…its dialog says to download first', /Download the CSV first/.test(win.__confirms[0]), win.__confirms[0]);
     assert('…and warns of nothing — every one of them re-imports', !/can't be re-imported/.test(win.__confirms[0]), win.__confirms[0]);
+    assert('…and that a re-upload adds them back as new lines', /re-upload adds lines deleted since then back as new lines/.test(win.__confirms[0]), win.__confirms[0]);
+    const DELETED = ['s7', 's2', 's1', 's3', 'twin-a', 'twin-b'];
 
     // The office prices the form sale in the file before uploading it back.
     const fixed = editCsv(win, csv, [{ id: 'qss-42-row', col: 'Price / Ton', value: '13.25' }]);
@@ -674,33 +758,61 @@ async function main() {
     eq('…the unfinished sale too, its blanks noted', (parsed.find(p => p.rowId === 's7') || {}).blanks, ['Tons', 'Price / Ton']);
     eq('…the form sale that got a price updates in place', actionOf(parsed, 'qss-42-row'), 'update');
     eq('…the untouched form sale is already here', actionOf(parsed, 'qss-41-row'), 'dup');
+    // The server keeps a deleted line deleted: its Row ID is not used again.
+    await until(() => win.eval("bulkParsed.sales.parsed.filter(p => p.deletedEarlier).length") === DELETED.length);
+    parsed = win.eval('bulkParsed.sales.parsed');
+    eq('…each deleted before, so each comes back under a new Row ID',
+      DELETED.map(id => { const p = parsed.find(x => x.rowId === id) || {}; return [p.action, !!p.deletedEarlier, p.keepId || null]; }),
+      Array(DELETED.length).fill(['new', true, null]));
     const preview = doc.getElementById('salesUploadResult').textContent;
+    assert('…and the preview says so', (preview.match(/deleted earlier — will be added as a new line/g) || []).length === DELETED.length, preview);
     assert('sales: the preview says what the update changes', /Updates Price \/ Ton — → 13\.25/.test(preview), preview);
     assert('…and which rows import with blanks', /1 row with blank Tons \/ Price \/ Ton \(imported blank\)/.test(preview), preview);
     eq('sales: the button says what it will do', doc.getElementById('salesUploadConfirm').textContent, 'Import 6 Rows · Update 1');
-    win.eval("confirmBulk('sales')");
+    await win.eval("confirmBulk('sales')");
     const expect = byId(before);
     expect['qss-42-row'].pricePerTon = 13.25;
-    eq('sales: every row is back as it was, under its own id — the form sale priced', byId(rowsOf(win, 'sales')), expect);
+    const now = rowsOf(win, 'sales');
+    eq('sales: every row is back as it was — the form sale priced', now.map(sigOf).sort(), Object.values(expect).map(sigOf).sort());
+    const KEPT = ['qss-41-row', 'qss-42-row', 's5', 's6'];
+    eq('…the form sales and the rows never deleted under their own ids', KEPT.filter(id => now.some(r => r.id === id)), KEPT);
+    const newIds = now.map(r => String(r.id)).filter(id => !KEPT.includes(id));
+    assert('…each deleted one under a new Row ID of its own', newIds.length === DELETED.length && new Set(newIds).size === newIds.length
+      && newIds.every(id => !DELETED.includes(id)), JSON.stringify(newIds));
+    eq('…as the server has them', serverIds(), now.map(r => String(r.id)).sort());
     eq('…one form sale, not a hand-entered copy beside it',
       win.eval("salesRows.filter(r => r.customerName === 'Force Turf Solutions' && r.tons === 8).map(r => r.id)"), ['qss-42-row']);
     parsed = upload(win, 'sales', fixed);
     assert('sales: uploading the same file again changes nothing', parsed.every(p => p.action === 'dup'),
       JSON.stringify(parsed.filter(p => p.action !== 'dup').map(p => [p.rowId, p.action])));
+    // Each deleted row's new id, found by what it holds (the twins in turn).
+    const idNow = {};
+    {
+      const pool = now.filter(r => newIds.includes(String(r.id)));
+      DELETED.forEach(id => {
+        const i = pool.findIndex(r => sigOf(r) === sigOf(before.find(b => b.id === id)));
+        idNow[id] = i >= 0 ? String(pool.splice(i, 1)[0].id) : id;
+      });
+    }
+    const fixedNow = (await download(win, 'sales', 'csv')).buf.toString('utf8');
 
     // Corrected without deleting first: the row changes where it is.
     const count = win.eval('salesRows.length');
-    parsed = upload(win, 'sales', editCsv(win, fixed, [{ id: 's1', col: 'Tons', value: '22.5' }]));
+    parsed = upload(win, 'sales', editCsv(win, fixedNow, [{ id: idNow.s1, col: 'Tons', value: '22.5' }]));
     eq('sales: a hand-entered row corrected in the file, not deleted first, updates in place',
-      [actionOf(parsed, 's1'), (parsed.find(p => p.rowId === 's1') || {}).changes.map(c => c.field)], ['update', ['tons']]);
-    win.eval("confirmBulk('sales')");
-    eq('…one row, not the old and the new side by side', [win.eval('salesRows.length'), win.eval("salesRows.find(r => r.id === 's1').tons")], [count, 22.5]);
-    win.eval("salesRows.find(r => r.id === 's1').tons = 21.88");
+      [actionOf(parsed, idNow.s1), (parsed.find(p => p.rowId === idNow.s1) || {}).changes.map(c => c.field)], ['update', ['tons']]);
+    await win.eval("confirmBulk('sales')");
+    eq('…one row, not the old and the new side by side', [win.eval('salesRows.length'), win.eval(`salesRows.find(r => r.id === ${JSON.stringify(idNow.s1)}).tons`)], [count, 22.5]);
+    eq('…on the server too', BLOBS.fct_quarry_sales.find(r => String(r.id) === idNow.s1).tons, 22.5);
+    BLOBS.fct_quarry_sales.find(r => String(r.id) === idNow.s1).tons = 21.88;
+    SALES_SERVER.version++;
+    await win.refreshSales();
     // A line copied to record a second, identical load is a new row.
-    const copied = fixed.replace(/^(.*,twin-a)\r\n/m, '$1\r\n$1\r\n');
+    const twinA = idNow['twin-a'].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const copied = fixedNow.replace(new RegExp(`^(.*,${twinA})\r\n`, 'm'), '$1\r\n$1\r\n');
     parsed = upload(win, 'sales', copied);
     eq('sales: a copied line (same Row ID) is a second load: the first is its row, the copy is new',
-      parsed.filter(p => p.rowId === 'twin-a').map(p => [p.action, p.keepId || null]), [['dup', null], ['new', null]]);
+      parsed.filter(p => p.rowId === idNow['twin-a']).map(p => [p.action, p.keepId || null]), [['dup', null], ['new', null]]);
 
     // An import changes a form sale's price and no more; the rest is
     // corrected in its row (test-quarry-sales-correct-browser.js).
@@ -713,8 +825,9 @@ async function main() {
     const q2 = parsed.find(p => p.rowId === 'qss-41-row');
     eq('sales: with its price changed too, only the price updates', [q2.action, q2.changes.map(c => c.field)], ['update', ['pricePerTon']]);
     assert('…and the preview says the tons stay', /Tons not changed — the Quarry Sales form's/.test(q2.ignored || ''), q2.ignored);
-    win.eval("confirmBulk('sales')");
+    await win.eval("confirmBulk('sales')");
     eq('…so the sale is still 4.16 t, now at $28', win.eval("(r => [r.tons, r.pricePerTon])(salesRows.find(r => r.id === 'qss-41-row'))"), [4.16, 28]);
+    eq('…on the server too', (r => [r.tons, r.pricePerTon])(BLOBS.fct_quarry_sales.find(r => r.id === 'qss-41-row')), [4.16, 28]);
 
     // Without its Row ID, a changed form sale can't be matched to its row:
     // it is refused rather than added as a hand-entered second sale.

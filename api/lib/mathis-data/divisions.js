@@ -136,6 +136,13 @@ const quarrySales = {
     amount:        { type: 'money',  label: 'Amount (net of tax)' },
     payment:       { type: 'text',   label: 'Payment' },
     employee:      { type: 'text',   label: 'Recorded by' },
+    // 7B-3: what a Sales Tracking card needs to name one line (never shown
+    // by default): its id on the tab, the version of its last change, and
+    // where it came from (the office's own line, the scale house's form, or
+    // Payroll).
+    line_id:       { type: 'text',   label: 'Line id' },
+    line_version:  { type: 'text',   label: 'Line version' },
+    source:        { type: 'text',   label: 'Source' },
   },
   defaultColumns: ['date', 'location', 'customer', 'product', 'tons', 'price_per_ton', 'amount', 'payment'],
   limits: [
@@ -144,6 +151,7 @@ const quarrySales = {
     'Average price per ton is total amount over total tons (metric ratio, amount per tons) with a filter amount not_empty, so unpriced loads\' tons do not dilute it. Never average price_per_ton across loads — that weights a 2-ton load like a 30-ton one.',
     'location is the pit. tons are tons SOLD across the scale, not tons crushed — production is the quarry_production dataset.',
     'This is revenue, not profit. The quarry\'s per-ton contribution and break-even are in get_division_figures for quarry; never subtract anything from these amounts and call it profit or margin.',
+    'line_id names one line on Sales Tracking (line_version is its last change; source is Office for a line added on the tab, Scale house for a sale from the Quarry Sales form, Payroll for a line from an approved timesheet). A Sales Tracking card takes line_id only to choose between lines the user\'s own words fit.',
     UNREADABLE_LIMIT,
   ],
   async load(c, scope) {
@@ -168,11 +176,21 @@ const quarrySales = {
         amount: mul(tons, price),
         payment: str(r.payment),
         employee: str(r.employeeName),
+        line_id: str(r.id),
+        line_version: str(r._t || r._l || ''),
+        source: quarrySaleSource(r.id),
       });
     }
     return capRows(rows, r => r.date);
   },
 };
+/** Where a Sales Tracking line came from, by its id: the scale house's form (qss-), Payroll (tsq-, tst-, tso-), else the office. */
+function quarrySaleSource(id) {
+  const s = String(id == null ? '' : id);
+  if (s.startsWith('qss-')) return 'Scale house';
+  if (/^(?:tsq|tst|tso)-/.test(s)) return 'Payroll';
+  return 'Office';
+}
 
 const quarryProduction = {
   key: 'quarry_production',

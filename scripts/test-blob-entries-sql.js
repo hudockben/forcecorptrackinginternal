@@ -1167,6 +1167,109 @@ async function testSchema() {
   assert('T11 its statement comes whole through the split', piece && /^CREATE TABLE IF NOT EXISTS blob_write_leases \(/.test(piece) && /until\s+TIMESTAMPTZ\s+NOT NULL\s*\)$/.test(piece), piece);
 }
 
+// ── 7B-1: several ops all or nothing, serverSet, and the restore guard ──
+async function testRestoreGuard() {
+  // The payroll login un-approves a day: the remover takes its tsq- row out
+  // of Daily Tracking with a tombstone of that login's
+  // (timesheet-entries.js 7634, 8576). A restore by that same login is
+  // refused: an injected row comes back only through its injector.
+  const IS = require(path.join(ROOT, 'api/lib/injected-stores.js'));
+  const DK = 'fct_quarry_daily';
+  await seed(DK, [{ id: 'tsq-77-a', employeeName: 'Test Foreman One', hours: 8 }, { id: 'own-a', hours: 2 }]);
+  await quiet(() => IS.removeFromBlob(sqlTag, CO, DK, { prefix: 'tsq-77-', tomb: { reason: 'unapproved', by: 'testclerk1', via: 'remover' } }));
+  const t = await tombOf('quarry_row', DK, 'tsq-77-a');
+  assert('7B-1 setup: the payroll login\'s un-approve takes its tsq- row with a tombstone of that login\'s',
+    t && t.deleted_by === 'testclerk1' && !(await blob(DK)).some(e => e.id === 'tsq-77-a'), JSON.stringify(t));
+  const v0 = await ver(DK);
+  let r = await op(DK, { op: 'restore', id: 'tsq-77-a' }, as('testclerk1', 'level3', { rid: newRid() }), IS.QUARRY_ROW);
+  assert('7B-1 a restore of that tsq- row by the same login, within the day: refused (403), nothing written (C1, P1)',
+    r.status === 403 && r.body.error === 'Forbidden' && !(await blob(DK)).some(e => e.id === 'tsq-77-a') && (await ver(DK)) === v0
+    && (await tombOf('quarry_row', DK, 'tsq-77-a')), show(r));
+  const K = 'fct_test_blob_entries_21';
+  await seed(K, [{ id: 'a', name: 'Row A', hours: 1 }]);
+  await addTomb('tbe_row', K, 'tsq-9-x', { id: 'tsq-9-x', name: 'Payroll row' }, 1, 'testclerk1', 'remover');
+  r = await op(K, { op: 'restore', id: 'tsq-9-x' }, as('testclerk1'));
+  assert('7B-1 …in every store with injected rows (a test store\'s tsq- row too)', r.status === 403 && !(await blob(K)).some(e => e.id === 'tsq-9-x'), show(r));
+  // tombAt: the restore undoes one remove only while the tombstone is that remove's.
+  const rid = newRid();
+  r = await op(K, { op: 'remove', id: 'a' }, as('testclerk1', 'level3', { rid }));
+  const removedAt = r.version;
+  r = await op(K, { op: 'restore', id: 'a', tombAt: '2000-01-01T00:00:00.000Z' }, as('testclerk1'));
+  assert('7B-1 a restore naming another remove\'s version: refused', r.status === 409 && r.body && r.body.error === E.NOT_YOURS.error
+    && r.body.detail === E.NOT_YOURS.detail && !(await blob(K)).some(e => e.id === 'a'), show(r));
+  r = await op(K, { op: 'restore', id: 'a', tombAt: removedAt }, as('testclerk1'));
+  assert('7B-1 …naming its remove\'s: back', r.status === 200 && (await blob(K)).some(e => e.id === 'a'), show(r));
+}
+
+async function testRunOps() {
+  const K = 'fct_test_blob_entries_22';
+  const many = (key, reqs, o, store) => quiet(() => E.runOps(sqlTag, S(key), store || ROWS, reqs, o));
+  await seed(K, [{ id: 'a', name: 'Row A', hours: 1, rate: 30 }, { id: 'b', name: 'Row B', hours: 2 }, { id: 'c', name: 'Row C', hours: 3 }]);
+  const w0 = writes();
+  const rid = newRid();
+  const reqs = [{ op: 'set', id: 'a', fields: { hours: 5 } }, { op: 'remove', id: 'b' }, { op: 'add', entry: { id: 'd', name: 'Row D' } }];
+  let r = await many(K, reqs, as('testclerk1', 'level3', { rid }));
+  let v = await blob(K);
+  const rc = await tombOf('tbe_row_req', K, rid);
+  const notes = await notesOf('tbe_row', K);
+  assert('7B-1 runOps: a set, a remove and an add in one write, with the set\'s note, the remove\'s tombstone and one receipt holding every answer',
+    r.status === 200 && writes() - w0 === 1 && Array.isArray(r.body.results) && r.body.results.length === 3
+    && v.find(e => e.id === 'a').hours === 5 && !v.some(e => e.id === 'b') && v.some(e => e.id === 'd' && e._c === r.version)
+    && (await tombOf('tbe_row', K, 'b')) && notes.some(n => n.record_id === 'a' && n.scope === `${K}@${r.version}`)
+    && rc && rc.reason === 'applied' && rc.snapshot.answer.results.length === 3, show(r) + JSON.stringify(rc));
+  r = await many(K, reqs, as('testclerk1', 'level3', { rid }));
+  assert('7B-1 runOps: the same rid again is answered from the receipt', r.status === 200 && r.body.replayed === true && r.body.results.length === 3
+    && writes() - w0 === 1, show(r));
+  const v0 = await ver(K);
+  r = await many(K, [{ op: 'set', id: 'a', fields: { hours: 6 } }, { op: 'set', id: 'zz', fields: { hours: 1 } }], as('testclerk1'));
+  assert('7B-1 runOps: an op refused part-way refuses every op, naming it; nothing written',
+    r.status === 409 && r.body.error === 'Gone' && r.body.at === 1 && r.body.id === 'zz' && (await ver(K)) === v0 && (await blob(K)).find(e => e.id === 'a').hours === 5, show(r));
+  r = await many(K, [{ op: 'set', id: 'a', fields: { hours: 6 } }, { op: 'remove', id: 'a' }], as('testclerk1'));
+  assert('7B-1 runOps: an entry named by two ops: refused', r.status === 400 && (await ver(K)) === v0, show(r));
+  r = await many(K, [{ op: 'add', entry: { id: 'b', name: 'Row B again' } }], as('testclerk1'));
+  assert('7B-1 runOps: the tombstones of every id named are read (an add of a removed id: refused)', r.status === 409 && r.body.at === 0 && r.body.id === 'b' && !(await blob(K)).some(e => e.id === 'b'), show(r));
+  r = await many(K, [{ op: 'set', id: 'a', fields: { rate: 99 } }], as('testclerk1', 'level1'));
+  assert('7B-1 runOps: each op held to the tier\'s fields (a rate below level 3: refused)', r.status === 403 && (await blob(K)).find(e => e.id === 'a').rate === 30, show(r));
+  // The read check.
+  const read = await ver(K);
+  await sleep(3);
+  await op(K, { op: 'set', id: 'c', fields: { hours: 9 } }, as('testclerk2'));
+  const v1 = await ver(K);
+  r = await many(K, [{ op: 'remove', id: 'a' }, { op: 'remove', id: 'c' }], as('testclerk1', 'level3', { read }));
+  assert('7B-1 runOps: with read, an entry changed after it is a Conflict naming it, nothing written',
+    r.status === 409 && r.body.error === 'Conflict' && JSON.stringify(r.body.ids) === '["c"]' && (await ver(K)) === v1, show(r));
+  r = await many(K, [{ op: 'add', entry: { id: 'e', name: 'Row E' } }, { op: 'remove', id: 'a' }], as('testclerk1', 'level3', { read }));
+  assert('7B-1 …an add, and an entry not changed since, are not weighed against it', r.status === 200, show(r));
+  r = await many(K, [{ op: 'remove', id: 'c' }], as('testclerk1', 'level3', { read: 'not a version' }));
+  assert('7B-1 …a read that is not a version: refused', r.status === 400, show(r));
+  // confirmAll.
+  const K2 = 'fct_test_blob_entries_23';
+  await seed(K2, [{ id: 'x', name: 'Row X' }, { id: 'y', name: 'Row Y' }, { id: 'tsq-1-a', name: 'Payroll row' }]);
+  const v2 = await ver(K2);
+  r = await many(K2, [{ op: 'remove', id: 'x' }, { op: 'remove', id: 'y' }], as('testclerk1'));
+  assert('7B-1 runOps: leaving none of the list\'s own entries (the injected one left) without confirmAll: refused', r.status === 409 && r.body.confirmAll === true
+    && (await ver(K2)) === v2, show(r));
+  r = await many(K2, [{ op: 'remove', id: 'x' }, { op: 'remove', id: 'y' }], as('testclerk1', 'level3', { confirmAll: true }));
+  assert('7B-1 …with confirmAll: lands, a tombstone each, the injected entry kept', r.status === 200 && JSON.stringify((await blob(K2)).map(e => e.id)) === '["tsq-1-a"]'
+    && (await tombOf('tbe_row', K2, 'x')) && (await tombOf('tbe_row', K2, 'y')), show(r));
+  r = await many(K2, [{ op: 'restore', id: 'x' }, { op: 'restore', id: 'y' }], as('testclerk1'));
+  assert('7B-1 …and both back in one step (an Undo of it)', r.status === 200 && (await blob(K2)).length === 3, show(r));
+  // A scalar map.
+  r = await many('fct_test_blob_entries_map', [{ op: 'set', path: 'm1', value: 10 }, { op: 'set', path: 'm2', value: 20 }], as('testclerk1'), MAP);
+  const map = await blob('fct_test_blob_entries_map');
+  assert('7B-1 runOps on a map of values: every value in one write', r.status === 200 && map && map.monthly && map.monthly.m1 === 10 && map.monthly.m2 === 20, show(r) + JSON.stringify(map));
+  // serverSet.
+  r = await op(K, { op: 'set', id: 'c', fields: { hours: 4 }, serverSet: { rate: 41 } }, as('testclerk1', 'level1'));
+  v = await blob(K);
+  const n2 = (await notesOf('tbe_row', K)).find(n => n.scope === `${K}@${r.version}`);
+  assert('7B-1 serverSet: a field the tier may not write is written by the server with the op, into the op\'s history note',
+    r.status === 200 && v.find(e => e.id === 'c').rate === 41 && v.find(e => e.id === 'c').hours === 4 && n2
+    && n2.snapshot.before.rate === null && n2.snapshot.after.rate === 41 && n2.snapshot.after.hours === 4, show(r) + JSON.stringify(n2));
+  r = await op(K, { op: 'set', id: 'c', fields: {}, serverSet: { _t: 'x' } }, as('testclerk1'));
+  const r2 = await op(K2, { op: 'set', id: 'tsq-1-a', fields: { comments: 'ok' }, serverSet: { rate: 1 } }, as('testclerk1'));
+  assert('7B-1 serverSet: never a stamp, nor on an injected entry', r.status === 400 && r2.status === 403 && !(await blob(K2)).find(e => e.id === 'tsq-1-a').rate, show(r) + show(r2));
+}
+
 // ── Setup ────────────────────────────────────────────────────────────────
 async function teardown() {
   try { await q(`DELETE FROM blob_write_leases WHERE key LIKE $1`, [CO + ':%']); } catch { /* not in this schema */ }
@@ -1205,6 +1308,8 @@ async function setup() {
     await group('scopes', testScopes);
     await group('rejects', testRejects);
     await group('T12 a taken rid\'s lease, text jsonb refuses, rules pinned', testPinned);
+    await group('7B-1 the restore guard', testRestoreGuard);
+    await group('7B-1 several ops all or nothing, serverSet', testRunOps);
     await testCron();
     await testSchema();
   } catch (err) {
