@@ -1,7 +1,7 @@
 'use strict';
 
 const { neon }            = require('@neondatabase/serverless');
-const { requireDivision, mayPriceBid, isSalesIn, levelFor, PO_JOB_DIVISIONS } = require('./lib/auth');
+const { requireDivision, mayPriceBid, isSalesIn, levelFor, hasDivisionAccess, capabilities, PO_JOB_DIVISIONS } = require('./lib/auth');
 const poSync              = require('./lib/po-sync');
 const { PROJECT_KEY_PREFIX } = require('./lib/procurement-docs');
 // What a job page left open since before the current build may still do.
@@ -61,6 +61,42 @@ async function syncOrders(sql, companyCode, division, rowIds, deletedIds) {
 }
 
 const namesPO = v => String(v == null ? '' : v).trim() !== '';
+
+// Below level 2 in a job division (level 1, sales; central purchasing is
+// judged by its level in the division, as the job page's order save is): a
+// new row (POST, or a PUT of a row not stored) whose PO # names one of the
+// division's orders, where none of the orders of that number books to the
+// row's job (its own job, or one of its splits'). That row is the job page's
+// Purchase Orders tab moving the order to another job (tracker.html
+// _handlePOEvent): it deletes the delivery's row, posts a new one on the new
+// job, then saves the order. Below level 2 the row's delete and the order's
+// save (api/purchase-orders.js) are refused, so the new row alone landed and
+// the delivery was counted on both jobs. It is refused with them, from a tab
+// of any age, so the order and its one row stay where they are. Level 2 and
+// up move the order: their new row lands before their order's save names its
+// new job. Nothing else below level 2 posts such a row: the phone form sends
+// no PO #, nor a ticket's row; Daily Tracking offers only the job's own
+// orders; the Infill Inventory tab and the import that type one are level 3's.
+const ORDER_ELSEWHERE_TEXT = 'Moving a purchase order\'s delivery to another job takes level 2 or above in that division.';
+const poNumKey = v => String(v == null ? '' : v).trim().toLowerCase();   // as po-sync's normPONum
+async function namesOrderElsewhere(sql, payload, companyCode, division, projectId, rows) {
+  const named = rows.filter(r => r && r.id != null && poNumKey(r.po_num) !== '');
+  if (!named.length || !PO_JOB_DIVISIONS.includes(division)
+    || (hasDivisionAccess(payload, division) && capabilities(payload, division).canUpload)) return false;
+  // A row already stored (under any company: its id is taken) adds nothing.
+  const have = new Set((await sql`
+    SELECT row_id FROM daily_tracking WHERE row_id = ANY(${named.map(r => String(r.id))})
+  `).map(r => String(r.row_id)));
+  const fresh = named.filter(r => !have.has(String(r.id)));
+  if (!fresh.length) return false;
+  const { list } = await poSync.readPOBlob(sql, poSync.blobKeyFor(companyCode, division));
+  const job = String(projectId == null ? '' : projectId);
+  return fresh.some(r => {
+    const orders = list.filter(po => po && poNumKey(po.po_number) === poNumKey(r.po_num));
+    return orders.length > 0 && !orders.some(po => poSync.poHasProject(po, job));
+  });
+}
+const orderElsewhere = res => res.status(400).json({ error: 'Refused', detail: ORDER_ELSEWHERE_TEXT });
 
 // A row a ticket's or inventory entry's delete took a few minutes ago, with
 // its delivery (api/lib/linked-entries.js: an op's remove, or a whole save's
@@ -1062,6 +1098,12 @@ module.exports = async (req, res) => {
       if (removedIds.length) {
         console.warn(`[daily-rows] skipped ${removedIds.length} deleted cost row(s) on POST`);
       }
+      // Below level 2, a delivery of an order on another job (above): the
+      // whole request 400, before anything is written.
+      if (await namesOrderElsewhere(sql, payload, companyCode, division, projectId, clean)) {
+        console.warn(`[daily-rows] refused a new row for job ${projectId} naming a purchase order on another job, below level 2`);
+        return orderElsewhere(res);
+      }
       // A save from a phone still on the old Daily Entry form, which put a
       // code block's quantity on every crew member's row: the quantity stays
       // on the block's first row, the others get 0, and the answer says so.
@@ -1256,6 +1298,13 @@ module.exports = async (req, res) => {
       // out of date (see POST). A row that is there it still changes.
       if (projectId && !existingDt && !isCurrentPage(req, payload, division) && !(await jobHasRecord(sql, companyCode, division, projectId))) {
         return refuseOldEntry(res, req, payload, `a daily entry for job ${projectId}, which has no record`);
+      }
+
+      // Nor, below level 2, a new row naming an order on another job (see
+      // POST). A row that is there it still changes.
+      if (!existingDt && await namesOrderElsewhere(sql, payload, companyCode, division, projectId, [Object.assign({}, row, { id })])) {
+        console.warn(`[daily-rows] refused a new row for job ${projectId} naming a purchase order on another job, below level 2`);
+        return orderElsewhere(res);
       }
 
       // Below level 3, units of 1,000,000 or more ("A number too large for a
@@ -1651,6 +1700,22 @@ module.exports = async (req, res) => {
       }
 
       if (id) {
+        // One row goes at level 2 and up in the division, as the ✕'s own
+        // remove (daily-row-ops.js removeRow, writeGate) and the page's
+        // Cost Tracking ✕ ask. A level 1 or sales login, or a tab kept open
+        // after a demotion, is refused here, the row and its order left as
+        // they are. Below level 2 an old tab sends this delete when it moves
+        // a ticket to another job (builds 5 to 9), or an inventory entry (a
+        // tab of builds 5 to 10 kept open since a demotion): the move itself
+        // lands with its whole save, which takes the old row on the server
+        // (api/lib/linked-entries.js takeMovedRows), so one cost row is left,
+        // on the new job. The Purchase Orders tab sends it when it moves an
+        // order to another job: there the order's save and the new row are
+        // refused too (namesOrderElsewhere), so the one row stays on the
+        // order's job.
+        if (!(hasDivisionAccess(payload, division) && capabilities(payload, division).canUpload)) {
+          return res.status(403).json({ error: rowOps.DELETE_LEVEL_TEXT });
+        }
         // Block single-row deletes against auto-injected rows — they belong
         // to the payroll workflow and must be removed by un-approving the
         // timesheet entry, not from the division cost tracking tab.

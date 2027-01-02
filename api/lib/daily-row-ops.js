@@ -1608,6 +1608,10 @@ module.exports.BAD_CHAR_TEXT = BAD_CHAR_TEXT;
 module.exports.NOT_STORED_TEXT = WORDS.notStored;
 module.exports.DAILY_DIVISIONS = DAILY_DIVISIONS;
 module.exports.NO_DAILY_TEXT = WORDS.noDaily;
+// The words of a refused delete below level 2, for the old single-row
+// DELETE as well (api/daily-rows.js), which takes the level this file's
+// removeRow does.
+module.exports.DELETE_LEVEL_TEXT = WORDS.deleteLevel;
 // The receipts and the 24-hour Undo, for the phone days' review list as well
 // (api/lib/qty-review.js): its fix and its Undo keep their receipt here, as
 // a field edit, a delete and its Undo do.
