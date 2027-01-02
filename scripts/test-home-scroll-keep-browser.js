@@ -454,12 +454,22 @@ const DESK  = { viewport: { width: 1400, height: 950 } };
 // takes away above them.
 const DESK_TALL = { viewport: { width: 1400, height: 1150 } };
 const PHONE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 };
+// Every context's page clock stands at a fixed day, 2026-12-01, so the
+// fixture's 2026 entries and deadlines sit where they were written to: the
+// page reads the last 90 days first, and from 2026-12-08 on real time one
+// entry fell outside that window and changed what the reader first sees.
+const PAGE_NOW = new Date('2026-12-01T15:00:00Z');
+async function newContext(browser, opts) {
+  const ctx = await browser.newContext(opts);
+  await ctx.clock.install({ time: PAGE_NOW });
+  return ctx;
+}
 
 // ── A desktop screen: Completed's head under the bars ───────────────────────
 // `above`: the control, the card's top above the top of the window instead.
 async function underBars(browser, cfg, say, above) {
   say.head(`\n${cfg.file}: 1400 × 950, Completed's ${above ? 'top above the window (control)' : 'head under the header and tab bar'}`);
-  const ctx = await browser.newContext(DESK);
+  const ctx = await newContext(browser, DESK);
   const g = gates(true);
   const { page, errors } = await openPage(ctx, cfg, g);
   try {
@@ -505,7 +515,7 @@ async function underBars(browser, cfg, say, above) {
 // ── A phone: Completed's head above the screen, its top not above the window ─
 async function phoneAbove(browser, cfg, say) {
   say.head(`\n${cfg.file}: a 390 × 844 phone, Completed's head above the screen while its top is not above the window's`);
-  const ctx = await browser.newContext(PHONE);
+  const ctx = await newContext(browser, PHONE);
   const g = gates(true);
   const { page, errors } = await openPage(ctx, cfg, g);
   try {
@@ -594,7 +604,7 @@ async function phoneAbove(browser, cfg, say) {
 // just above the screen.
 async function cardAbove(browser, cfg, say, phone) {
   say.head(`\n${cfg.file}: ${phone ? 'a 390 × 844 phone' : '1400 × 950'}, In Progress being read as Completed, above it, grows`);
-  const ctx = await browser.newContext(phone ? PHONE : DESK);
+  const ctx = await newContext(browser, phone ? PHONE : DESK);
   const g = gates(false);
   const { page, errors } = await openPage(ctx, cfg, g);
   try {
@@ -650,7 +660,7 @@ async function cardAbove(browser, cfg, say, phone) {
 // ── The very foot of the page ───────────────────────────────────────────────
 async function pageFoot(browser, cfg, say) {
   say.head(`\n${cfg.file}: 1400 × 950, scrolled to the very foot of the page`);
-  const ctx = await browser.newContext(DESK);
+  const ctx = await newContext(browser, DESK);
   const g = gates(true);
   const { page, errors } = await openPage(ctx, cfg, g);
   try {
@@ -733,7 +743,7 @@ const footOf = page => page.evaluate(([rk, fk]) => {
 
 async function footPhone(browser, cfg, say) {
   say.head(`\n${cfg.file}: a 390 × 844 phone near the foot of the page, Q4 2026, as the page is drawn shorter under the reader`);
-  const ctx = await browser.newContext(PHONE);
+  const ctx = await newContext(browser, PHONE);
   const g = gates(true);
   const { page, errors } = await openPage(ctx, cfg, g, SMALL);
   try {
@@ -845,7 +855,7 @@ const HIDE_WIDGETS = '#home-content .home-widgets-row { display: none !important
 async function footPinned(browser, cfg, say, phone) {
   say.head(`\n${cfg.file}: ${phone ? 'a 390 × 844 phone, the screen at the bottom of the window,' : '1400 × 1150,'} at the very foot of `
     + 'the page, Q4 2026, a breakdown pinned open as the page is drawn shorter');
-  const ctx = await browser.newContext(phone ? PHONE : DESK_TALL);
+  const ctx = await newContext(browser, phone ? PHONE : DESK_TALL);
   const g = gates(true);
   const { page, errors } = await openPage(ctx, cfg, g, SMALL);
   try {

@@ -986,6 +986,9 @@ const schedBoardValue = (n, tag = '') => {
 
 async function openTruck(browser, { entries = 50, blobs = {}, failGet = null, waitLoaded = true } = {}) {
   const ctx  = await browser.newContext({ viewport: { width: 1400, height: 900 } });
+  // The page's clock stands in the fixture's year (its hauls are 2026): Truck
+  // Tracking opens on the year the page's clock is in.
+  await ctx.clock.install({ time: new Date('2026-11-02T15:00:00Z') });
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));

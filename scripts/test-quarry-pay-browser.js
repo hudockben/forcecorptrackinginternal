@@ -207,6 +207,10 @@ async function setup() {
 let browser, baseUrl;
 async function open(who, file, division) {
   const ctx = await browser.newContext({ viewport: { width: 1600, height: 1000 }, locale: 'en-US' });
+  // The pages' clock stands in mid-June of the fixture's year, after its
+  // crushing runs (10-12 January): the Inventory tab's As-Of is today, and a
+  // pile as of 2 January rightly has no crushing cost basis yet.
+  await ctx.clock.install({ time: new Date(`${Y}-06-15T12:00:00Z`) });
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));

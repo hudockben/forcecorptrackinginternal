@@ -177,6 +177,15 @@ const HANDLERS = {
 for (const [p, f] of [['/api/procurement', 'api/procurement.js'], ['/api/supplier-contacts', 'api/supplier-contacts.js']]) {
   if (fs.existsSync(path.join(ROOT, f))) HANDLERS[p] = require(path.join(ROOT, f));
 }
+// A delivery row's label names the card's "today" as the card writes it (M/D,
+// no leading zeros): "Delivery 1/2", "Delivery 7/15", "Delivery 12/31". That
+// is the device's own day, not New York's: mathis.js sends its localDay() as
+// body.today, and actionDay() takes it whenever it is within a day of the
+// office's, as it is in every real time zone. So it is read off the page.
+const deliveryLabel = page => page.evaluate(() => {
+  const d = new Date();
+  return 'Delivery ' + (d.getMonth() + 1) + '/' + d.getDate();
+});
 
 let passed = 0, failed = 0;
 const ok = (l, c, d) => {
@@ -762,6 +771,7 @@ async function levelTwo() {
 
 async function questions() {
   const { ctx, page } = await openConsole('alex.r');
+  const todayBefore = await deliveryLabel(page);
   await ask(page, 'make a turf PO to Acme Aggregates for 40 tons of sand at $12 on Northfield, delivered today');
   const n1 = await waitCard(page, -1, x => x.status === 'needs');
   ok('a question before the card: its question and one button per job', n1 && /mathis-needs/.test(n1.cls)
@@ -783,9 +793,12 @@ async function questions() {
   await page.locator(SEL).last().locator('button', { hasText: 'Stone Base' }).click();
   await page.waitForFunction(() => !window.Mathis.busy(), null, { timeout: 20000 });
   const c = await waitCard(page, -1, x => x.status === 'proposed');
+  // The page's day, taken before the ask and after the card, so a run that
+  // crosses the device's midnight still has the day it was asked on.
+  const todayAfter = await deliveryLabel(page);
   ok('  then the card, on Northfield Park – Field 2 under Stone Base, delivered today', c && c.status === 'proposed'
     && c.rows.some(r => r.k === 'Job' && /Northfield Park – Field 2 \(24-102\)/.test(r.v)) && c.rows.some(r => /Stone Base/.test(r.v))
-    && c.rows.some(r => /^Delivery \d\d\/\d\d/.test(r.k)), c && c.rows);
+    && c.rows.some(r => r.k === todayBefore || r.k === todayAfter), c && [todayBefore, todayAfter, c.rows]);
   // While an answer is coming, a choice waits.
   await noErrors(page, 'console');
   await ctx.close();
