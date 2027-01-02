@@ -21,8 +21,10 @@
  *     is cleared on the job page instead) and does not change job;
  *   - a move is offered only into a list the page would offer (capsFor
  *     target canEdit, the same poCapabilities canUpload); into General, out
- *     of a division, only with canDeleteOrder there (the handler checks that
- *     one too, and the page offers General only then).
+ *     of a division, only with canDeleteOrder there; into another division,
+ *     out of a division, only with canMoveOut there (the login's own role at
+ *     level 2 and up: central purchasing needs level 3 or admin there). The
+ *     handler checks both too, and the page offers only those moves.
  *
  * Tiers, for the card allow-lists: 'platform', 'admin', 'level3', 'level2',
  * 'level1', 'sales', or 'none'. A purchasing user acting in a job division
@@ -279,21 +281,45 @@ function allowed(authz, kind, division, opts) {
           : `Moving a ${label} order to General takes level 3 or admin in ${label} itself.`,
       };
     }
+    // Out of a division into ANOTHER division: that takes the order off the
+    // division's list the same way, into one whose level 3 and admin delete
+    // it. A login reaching the division's orders only through Purchasing
+    // (central purchasing, any Purchasing level) needs level 3 or admin in it
+    // itself; one whose own role there changes orders moves them as before
+    // (canMoveOut, as the handler asks). The owner's call (2027-01-01). Out
+    // of General, as above.
+    if (target !== auth.PO_GENERAL_DIVISION && division !== auth.PO_GENERAL_DIVISION && !c.canMoveOut) {
+      const label = divisionLabel(division);
+      const dest = divisionLabel(target);
+      return {
+        ok: false,
+        reason: c.canManage
+          ? `Central purchasing does not move ${label} orders to ${dest}: moving one out of ${label} takes level 3 or admin in ${label} itself.`
+          : `Moving a ${label} order to ${dest} takes level 3 or admin in ${label} itself.`,
+      };
+    }
   }
   return { ok: true };
 }
 
 /**
  * What a move card, its done result and an Undo asked of it say about the
- * Undo a move does not have. A General order moved into a division the
- * reader may not delete in cannot be moved back to General by them either
+ * Undo a move does not have. An order moved into a division the reader
+ * reaches only through Purchasing cannot be moved out of it again by them
  * (allowed, above: that takes level 3 or admin in the division it leaves),
- * so they are told so, not that moving it back is just a new move.
+ * nor can a General order moved into a division the reader may not delete in
+ * be moved back to General by them; they are told so, not that moving it
+ * back is just a new move.
  */
 function moveNoUndoNote(authz, from, target) {
-  if (from === auth.PO_GENERAL_DIVISION && target && target !== auth.PO_GENERAL_DIVISION
-      && PO_STORABLE.includes(target) && !(authz && caps(authz, target).canDeleteOrder)) {
-    return `No Undo for a move, and moving it back to General takes level 3 or admin in ${divisionLabel(target)}.`;
+  if (target && target !== auth.PO_GENERAL_DIVISION && PO_STORABLE.includes(target)) {
+    const c = authz ? caps(authz, target) : null;
+    if (!(c && c.canMoveOut)) {
+      return `No Undo for a move, and moving it out of ${divisionLabel(target)} takes level 3 or admin in ${divisionLabel(target)}.`;
+    }
+    if (from === auth.PO_GENERAL_DIVISION && !c.canDeleteOrder) {
+      return `No Undo for a move, and moving it back to General takes level 3 or admin in ${divisionLabel(target)}.`;
+    }
   }
   return 'No Undo for a move. Moving it back is a new move.';
 }

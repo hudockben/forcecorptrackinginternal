@@ -392,7 +392,7 @@ function poCapabilities(payload, division) {
     ? capabilities(payload, PO_GENERAL_DIVISION)
     : null;
 
-  if (!own && !viaPurchasing) return { level: 'no_access', canUpload: false, canManage: false, canDelete: false, canDeleteOrder: false };
+  if (!own && !viaPurchasing) return { level: 'no_access', canUpload: false, canManage: false, canDelete: false, canDeleteOrder: false, canMoveOut: false };
 
   const canUpload = Boolean((own && own.canUpload) || (viaPurchasing && viaPurchasing.canUpload));
   const canManage = Boolean((own && own.canManage) || (viaPurchasing && viaPurchasing.canManage));
@@ -410,6 +410,19 @@ function poCapabilities(payload, division) {
   // po.delete and po.restore (api/lib/mathis-actions/policy.js) and their
   // Undo, and purchase-orders.html capsFor, which mirrors it.
   const canDeleteOrder = Boolean(own && own.canManage);
+  // Moving an order OUT of this division into another division takes it off
+  // this division's list, and its job cost rows with it — after which a level
+  // 3 or admin of the list it lands in may delete it. So a login that reaches
+  // this division's orders only through its Purchasing role (central
+  // purchasing, at any Purchasing level) needs what deleting one here takes,
+  // level 3 or admin here; a login whose own role here changes orders (level
+  // 2 and up) moves them as before. The owner's call (2027-01-01). Since level
+  // 3 or admin here is an own role at level 2 and up, the rule is the own role
+  // alone. Checked by the POST's move (api/purchase-orders.js), Mathis's
+  // po.move (api/lib/mathis-actions/policy.js) and purchase-orders.html
+  // capsFor, which mirrors it. Out of a division into General takes
+  // canDeleteOrder, for everyone (the POST). Out of General, as before.
+  const canMoveOut = canDeleteOrder || Boolean(own && own.canUpload);
 
   return {
     // Derived from the booleans, never carried over from whichever role won.
@@ -427,6 +440,7 @@ function poCapabilities(payload, division) {
     // order it raised is the feature — short of deleting it (canDeleteOrder).
     canDelete,
     canDeleteOrder,
+    canMoveOut,
   };
 }
 

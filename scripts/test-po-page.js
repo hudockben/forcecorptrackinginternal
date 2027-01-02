@@ -392,7 +392,8 @@ console.log('\n[re-tying an order]');
     const perm = { canEdit: true, canDelete: true };
     // These blocks exercise the cascade and the move, not the rights — the
     // rights have their own section above.
-    function capsFor() { return { canEdit: true, canDelete: true }; }
+    function capsFor() { return { canEdit: true, canDelete: true, canMoveOut: true }; }
+    const _savedDivision = {};
     const saves = [];
     const loadedLists = new Set(['turf', 'paving', 'kiewit']);
     function savePO(po, opts) { saves.push({ id: po.id, immediate: !!(opts && opts.immediate) }); }
@@ -402,7 +403,7 @@ console.log('\n[re-tying an order]');
     function toast(msg) { toasted.push(msg); }
   `, ctx);
   vm.runInContext(EDIT_BOOKKEEPING, ctx);
-  ['listDivs', 'divMeta', 'divLabel', 'projectsFor', 'projectFor', 'codesFor', 'nextPONumber', 'setDivision', 'setProject', 'setSubCode']
+  ['listDivs', 'divMeta', 'divLabel', 'projectsFor', 'projectFor', 'codesFor', 'nextPONumber', 'mayMoveToGeneral', 'mayMoveOut', 'setDivision', 'setProject', 'setSubCode']
     .concat(PAGE_SPLIT_FNS).forEach(name => vm.runInContext(requireFn(PAGE, name, 'purchase-orders.html'), ctx));
   const run = expr => vm.runInContext(expr, ctx);
 
@@ -632,14 +633,16 @@ console.log('\n[rights are per division, not per page]');
   const DIVS = ['turf', 'paving', 'kiewit', 'mansio', 'quarry', 'purchase_orders', 'dust'];
   let disagreed = 0;
   // The page's delete is the server's order delete (canDeleteOrder), not
-  // canManage, which travels through Purchasing for every other change.
+  // canManage, which travels through Purchasing for every other change; and
+  // moving an order out of a division into another (canMoveOut) follows the
+  // login's own role there, as the server has it.
   SHAPES.forEach(u => DIVS.forEach(d => {
     const c = caps(u, d), sv = serverCaps(u, d);
-    if (c.canEdit !== sv.canUpload || c.canDelete !== sv.canDeleteOrder) {
+    if (c.canEdit !== sv.canUpload || c.canDelete !== sv.canDeleteOrder || c.canMoveOut !== sv.canMoveOut) {
       disagreed++;
       console.log('      ' + JSON.stringify(u) + ' on ' + d +
         ' client=' + JSON.stringify(c) +
-        ' server=' + JSON.stringify({ canUpload: sv.canUpload, canDeleteOrder: sv.canDeleteOrder }));
+        ' server=' + JSON.stringify({ canUpload: sv.canUpload, canDeleteOrder: sv.canDeleteOrder, canMoveOut: sv.canMoveOut }));
     }
   }));
   assert(`client and server agree on all ${SHAPES.length * DIVS.length} token/division combinations`,
@@ -1439,7 +1442,7 @@ console.log('\n[an order re-tied after a page reload]');
     const perm = { canEdit: true, canDelete: true };
     // These blocks exercise the cascade and the move, not the rights — the
     // rights have their own section above.
-    function capsFor() { return { canEdit: true, canDelete: true }; }
+    function capsFor() { return { canEdit: true, canDelete: true, canMoveOut: true }; }
     const _savedDivision = {};
     const sent = [];
     // The order was loaded from paving, as loadPurchaseOrders would leave it.
@@ -1450,7 +1453,7 @@ console.log('\n[an order re-tied after a page reload]');
     function render() {}
   `, ctx);
   vm.runInContext(EDIT_BOOKKEEPING, ctx);
-  ['listDivs', 'divMeta', 'divLabel', 'projectsFor', 'projectFor', 'codesFor', 'nextPONumber', 'setDivision']
+  ['listDivs', 'divMeta', 'divLabel', 'projectsFor', 'projectFor', 'codesFor', 'nextPONumber', 'mayMoveToGeneral', 'mayMoveOut', 'setDivision']
     .concat(PAGE_SPLIT_FNS).forEach(name => vm.runInContext(requireFn(PAGE, name, 'purchase-orders.html'), ctx));
 
   vm.runInContext("setDivision('x','turf')", ctx);
@@ -2991,7 +2994,7 @@ console.log('\n[a save says which of the order\'s fields it changed]');
     let _inflight = 0, _saveEpoch = 0, renders = 0;
     const sent = [];
     let answer = null, hold = null;
-    function capsFor() { return { canEdit: true, canDelete: true }; }
+    function capsFor() { return { canEdit: true, canDelete: true, canMoveOut: true }; }
     function showSave() {} function toast() {} function updateCodeInPlace() {}
     function render() { renders++; }
     function deletedLinesFor() { return []; }
@@ -3005,7 +3008,7 @@ console.log('\n[a save says which of the order\'s fields it changed]');
   `, ctx);
   vm.runInContext(EDIT_BOOKKEEPING, ctx);
   ['listDivs', 'divMeta', 'divLabel', 'projectsFor', 'projectFor', 'codesFor', 'nextPONumber',
-   'setField', 'setSubCode', 'setProject', 'setDivision', 'savePO', '_savePONow', '_savePOWrite'].concat(PAGE_SPLIT_FNS)
+   'setField', 'setSubCode', 'setProject', 'mayMoveToGeneral', 'mayMoveOut', 'setDivision', 'savePO', '_savePONow', '_savePOWrite'].concat(PAGE_SPLIT_FNS)
     .forEach(n => vm.runInContext((n === '_savePOWrite' ? 'async ' : '') + requireFn(PAGE, n, 'purchase-orders.html'), ctx));
   const run = e => vm.runInContext(e, ctx);
   const fields = () => run('JSON.stringify(editedFieldsFor("po365"))');

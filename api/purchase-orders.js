@@ -232,13 +232,26 @@ function _orderRefusal(caps, division, verb) {
 }
 
 /**
- * What a refused move of an order from `from` into General tells the caller,
- * in the words the Purchase Orders page shows after "Could not move PO-0042
- * to General: ". "Your Purchasing level" where the login reaches that
- * division's orders only through its Purchasing role, else "Your level".
+ * What a refused move of an order from `from` into `to` tells the caller, in
+ * the words the Purchase Orders page shows after "Could not move PO-0042 to
+ * Paving: ".
+ *
+ * Into General (level 3 or admin in `from`, for everyone): "Your Purchasing
+ * level" where the login reaches that division's orders only through its
+ * Purchasing role, else "Your level"; and "to General", not "out of": a move
+ * to another division may still be theirs.
+ *
+ * Into another division: refused only to a login that reaches `from`'s orders
+ * only through its Purchasing role (poCapabilities canMoveOut), so always
+ * "Your Purchasing level", which can move it nowhere out of `from`.
  */
-function _moveRefusalText(payload, from) {
+function _moveRefusalText(payload, from, to) {
   const list = PO_LIST_LABEL[from] || from;
+  if (to !== PO_GENERAL_DIVISION) {
+    const dest = PO_LIST_LABEL[to] || to;
+    return `Moving a ${list} order to ${dest} takes level 3 or admin in ${list}. `
+      + `Your Purchasing level can change the order but not move it out of ${list}.`;
+  }
   // The login's own role there (capabilities alone reads the flat role for a
   // division the login holds no role in), as poCapabilities reads it.
   const own = hasDivisionAccess(payload, from) && capabilities(payload, from).canUpload;
@@ -249,50 +262,55 @@ function _moveRefusalText(payload, from) {
 }
 
 /**
- * Answer a move into General the caller may not make (see the POST). Nothing
- * is written: the order stays in `from`, with its job cost rows.
+ * Answer a move out of a division the caller may not make (see the POST):
+ * into General without level 3 or admin in `from`, or into another division
+ * by a login that reaches `from`'s orders only through Purchasing. Nothing is
+ * written: the order stays in `from`, with its job cost rows.
  *
- * The Purchase Orders page since this rule (it sends `putBackOnRefusal`) and a
- * Mathis card are answered 403 with the reason (`detail`) and `moveRefused`:
- * the division the order stays in and the order as stored there, so the page
- * puts its copy back where it is, says why, and saves anything else it owed.
+ * The Purchase Orders page since the first of these rules (it sends
+ * `putBackOnRefusal`) and a Mathis card are answered 403 with the reason
+ * (`detail`) and `moveRefused`: the division the order stays in, the list the
+ * move was for (`to`) and the order as stored where it stays, so the page puts
+ * its copy back where it is, says why, and saves anything else it owed.
  *
  * Anything else — above all a Purchase Orders page still open on a build from
- * before the rule, which still offers General — is answered as a save of an
+ * before the rules, which still offers the move — is answered as a save of an
  * order somebody moved elsewhere meanwhile: { ok: true, moved: true, division:
  * <from> }, with `refused` and `detail` for a reader that knows them. That is
  * the one answer such a page puts the order back on: it lets its copy go and
  * reads the lists again at once, which shows the order where it is stored,
- * with no reload. A 403 would leave it showing the order in General and
- * retrying the move, refused again, on every poll — the reason the "deleted
- * stays deleted" answers below are given as landed too. Such a page drops
- * what it sent with the order (a title typed just before choosing General),
- * so that is kept in the reject log, as the order gate keeps a save of an
- * order moved elsewhere meanwhile.
+ * with no reload. A 403 would leave it showing the order in the other list
+ * and retrying the move, refused again, on every poll — the reason the
+ * "deleted stays deleted" answers below are given as landed too. Such a page
+ * drops what it sent with the order (a title typed just before choosing the
+ * division), so that is kept in the reject log, as the order gate keeps a
+ * save of an order moved elsewhere meanwhile.
  */
-async function _refuseMoveToGeneral(req, res, { sql, companyCode, payload, from, orderId, po, mathis }) {
-  const detail = _moveRefusalText(payload, from);
+async function _refuseMove(req, res, { sql, companyCode, payload, from, to, orderId, po, mathis }) {
+  const detail = _moveRefusalText(payload, from, to);
   let stored = null;
   try { stored = await poSync.findPOInDivision(sql, companyCode, from, orderId); }
   catch (err) { console.error('[purchase-orders] could not read the order a refused move leaves in place:', err.message); }
-  console.warn(`[purchase-orders] refused a move of order ${_logText(orderId, 80)} from ${from} to General`
+  console.warn(`[purchase-orders] refused a move of order ${_logText(orderId, 80)} from ${from} to ${to === PO_GENERAL_DIVISION ? 'General' : to}`
     + ` by ${_logText(payload.username, 60)} (company ${_logText(companyCode, 20)})`);
   const body = req.body || {};
   if (mathis || body.putBackOnRefusal === true) {
     return res.status(403).json({
-      error: 'You do not have permission to move this order to General',
+      error: to === PO_GENERAL_DIVISION
+        ? 'You do not have permission to move this order to General'
+        : 'You do not have permission to move this order out of its division',
       detail,
-      moveRefused: { division: from, poNumber: stored ? (stored.po_number || null) : null, purchaseOrder: stored },
+      moveRefused: { division: from, to, poNumber: stored ? (stored.po_number || null) : null, purchaseOrder: stored },
     });
   }
   // Not stored, and let go by the page: kept for whoever puts it back by
   // hand. Filed, as the order gate files its 'moved' answer, under the list
-  // the save was sent to (scope: General), so the restore card of the
-  // division the order stays in never counts it as an edit made after a
-  // delete there; and under that division for its change log, whose
-  // administrators own the order. logRejects never throws.
+  // the save was sent to (scope: `to`), so the restore card of the division
+  // the order stays in never counts it as an edit made after a delete there;
+  // and under that division for its change log, whose administrators own the
+  // order. logRejects never throws.
   await poSync.logRejects(sql, companyCode, [{
-    kind: poSync.TOMB_PO, scope: PO_GENERAL_DIVISION, record_id: orderId, division: from, answer: 'moved',
+    kind: poSync.TOMB_PO, scope: to, record_id: orderId, division: from, answer: 'moved',
     userId: payload.userId, username: payload.username, via: 'po-save',
     payload: po && typeof po === 'object' ? JSON.parse(JSON.stringify(po)) : null,
   }]);
@@ -1600,13 +1618,30 @@ module.exports = async (req, res) => {
       // in that division itself — the owner's call (2027-01-01): central
       // purchasing cannot take a division's order away, whether by a delete or
       // by a move to General and a delete there. Moves between two divisions
-      // and out of General into a division keep the rule above. Nothing is
-      // written; see _refuseMoveToGeneral for what the caller is answered.
+      // are checked below; out of General into a division keeps the rule
+      // above. Nothing is written; see _refuseMove for what the caller is
+      // answered.
       if (from && from !== division && division === PO_GENERAL_DIVISION && from !== PO_GENERAL_DIVISION) {
         const srcCaps = poCapabilities(payload, from);
         if (!srcCaps.canDeleteOrder) {
-          return _refuseMoveToGeneral(req, res, { sql, companyCode, payload, from, orderId: String(po.id), po, mathis: Boolean(knobs) });
+          return _refuseMove(req, res, { sql, companyCode, payload, from, to: division, orderId: String(po.id), po, mathis: Boolean(knobs) });
         }
+      }
+      // A move OUT of a division INTO ANOTHER division takes the order off
+      // that division's list the same way, and lands it where a level 3 or
+      // admin of that list deletes it. So a login that reaches the division's
+      // orders only through its Purchasing role (central purchasing, at any
+      // Purchasing level) needs level 3 or admin in that division itself, as
+      // deleting the order there does; one whose own role there changes orders
+      // (level 2 and up) moves them as before (poCapabilities canMoveOut). The
+      // owner's call (2027-01-01): central purchasing cannot take a division's
+      // order away by moving it into a division where it deletes orders and
+      // deleting it there, and a Purchasing level 2 move no longer takes the
+      // job's cost rows off. Out of General into a division keeps the rule
+      // above. Nothing is written; answered as the move to General is.
+      if (from && from !== division && division !== PO_GENERAL_DIVISION && from !== PO_GENERAL_DIVISION
+          && !poCapabilities(payload, from).canMoveOut) {
+        return _refuseMove(req, res, { sql, companyCode, payload, from, to: division, orderId: String(po.id), po, mathis: Boolean(knobs) });
       }
 
       // Restoring a deleted order takes the right to delete one (the DELETE's
