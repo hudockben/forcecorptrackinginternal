@@ -188,6 +188,8 @@ const RANGE = [0, 1, 2, 3].map(n => dayAfter(MON, n));
     console.log('Manage System → Vacation');
     const admin = await open(ADMIN, 'divisions.html');
     await admin.click('#addUserBtn');
+    // Manage System asks the server first (SF-010): the window opens once it answers.
+    await admin.waitForFunction(() => document.getElementById('userModalBackdrop').classList.contains('open'), { timeout: 8000 }).catch(() => {});
     await admin.click('#muTabBtnVacation');
     await admin.waitForSelector(`#vacListBody tr[data-uid="${zachId}"]`, { timeout: 8000 }).catch(() => {});
     let z = await rowOf(admin, zachId);

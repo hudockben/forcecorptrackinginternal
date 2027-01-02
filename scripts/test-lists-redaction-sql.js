@@ -20,8 +20,11 @@
  *                                                  name and class as stored
  *                                       equipment, each machine without its
  *                                       equipmentList  rate (unit_cost,
- *                                                  unitCost), the rest of it
- *                                                  as stored
+ *                                                  unitCost, register_rate)
+ *                                                  nor the mark that the
+ *                                                  division typed its own
+ *                                                  (own_rate), the rest of
+ *                                                  it as stored
  *                                       suppliers  each one as its name alone
  *                                       a name stored as a bare string stays
  *                                       one; every other list as stored;
@@ -203,8 +206,9 @@ const dropKey = key => q(`DELETE FROM app_data WHERE key = $1`, [CO + ':' + key]
 // A division's lists as the office keeps them: today's names and older ones
 // (an employee priced under `rate`/`pw_rate`/`non_pw_rate`, another under
 // `pwRate`/`nonPwRate`, a machine under `unitCost`, Turf's oldest machine
-// list), names stored as bare strings, a supplier with a key of its own and
-// one with no name.
+// list), a register machine with a rate of the division's own beside the
+// sheet's (own_rate, register_rate), names stored as bare strings, a supplier
+// with a key of its own and one with no name.
 const STORED = () => ({
   employees: [
     { name: 'Ann', non_prevailing_rate: 31, prevailing_rate: 52.5, job_class: 'Laborer' },
@@ -215,7 +219,7 @@ const STORED = () => ({
   ],
   equipment: [
     { name: 'Excavator 320', unit_cost: 85 },
-    { name: 'Tri-Axle 12', unit_cost: 95, register: true },
+    { name: 'Tri-Axle 12', unit_cost: 95, register: true, own_rate: true, register_rate: 90 },
     { name: 'Roller 4', unitCost: 41.5 },
     'Laser',
   ],
@@ -256,7 +260,7 @@ const CRM_BELOW = new Set(['T_SALES', 'P_SALES']);
 const shownTo = who => (CRM_BELOW.has(who) ? SHOWN() : SHOWN_NO_CRM());
 // Each figure and detail that is not sent below level 3, as it would be
 // written in the answer.
-const HIDDEN_TEXT = ['52.5', '61.25', '28.75', '58.5', '33.25', '41.5', '66.25', '"unit_cost"', '"unitCost"', '"rate"', '"pw_rate"',
+const HIDDEN_TEXT = ['52.5', '61.25', '28.75', '58.5', '33.25', '41.5', '66.25', '"unit_cost"', '"unitCost"', '"register_rate"', '"own_rate"', '"rate"', '"pw_rate"',
   'prevailing_rate', 'pwRate', '1 Mill Rd', '555-0100', 'acme.test', '9 Field Ln', '555-0199', 'TW-77', '555-0404', '"state"', '"address"',
   '"phone"', '"website"'];
 // The figures are looked for with the answer's times taken out (updated_at,
@@ -301,6 +305,11 @@ async function testUnits() {
   assert('the stored record is not changed by reading it', JSON.stringify(s) === before);
   assert('a record with none of the three lists: as it is', same(redactLists({ field_types: ['A'] }), { field_types: ['A'] }));
   assert('a list that is not one (an object): as it is', same(redactLists({ employees: { a: 1 } }), { employees: { a: 1 } }));
+  // SF-014: the mark that a machine has a rate of the division's own says
+  // which machines have one, so it goes where the rate goes.
+  const own = redactLists({ equipment: [{ name: 'Sample Loader 1', register: true, own_rate: true, unit_cost: 55, register_rate: 40 }] }).equipment[0];
+  assert('a register machine with its own rate: its name and register mark, no own_rate (regression: before, own_rate: true was sent)',
+    same(own, { name: 'Sample Loader 1', register: true }), J(own));
   // The leak check itself: a stamp's digits are not a rate; a rate, a key or a detail is.
   const at = '2026-12-24T10:24:52.512Z';
   assert('(a stamp holds a rate as text: the old whole-answer search found it)', JSON.stringify({ updated_at: at }).includes('52.5'));

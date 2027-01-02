@@ -8,7 +8,8 @@
 // Mansio — a division a row. The page (executive.html, executive-tiers.js)
 // runs the Home tab's own code on the jobs this sends: see buildExecutiveTiers.
 // Access: platform admins, or any user whose divisionRoles.executive
-// is not 'no_access' (gated by hasDivisionAccess below).
+// is not 'no_access', as the page lets in (gated by mapOnlyHeld below): an
+// older account with no role map is refused, whatever its division list.
 //
 // Each division is read from live SQL scoped to the caller's company_code,
 // and on its own: one that cannot be read is sent marked so, and the others
@@ -20,7 +21,7 @@
 // exports at the end).
 
 const { neon }                          = require('@neondatabase/serverless');
-const { requireAuth, hasDivisionAccess } = require('../lib/auth');
+const { requireAuth, mapOnlyHeld } = require('../lib/auth');
 const { zonedToUtc, DEFAULT_TZ }        = require('../lib/report-schedule-time');
 
 // ── Blob readers ─────────────────────────────────────────────────────
@@ -983,7 +984,7 @@ module.exports = async (req, res) => {
   const payload = await requireAuth(req, res);
   if (!payload) return;
 
-  if (!hasDivisionAccess(payload, 'executive')) {
+  if (!mapOnlyHeld(payload, 'executive')) {
     return res.status(403).json({ error: 'You do not have access to the Executive Division' });
   }
 

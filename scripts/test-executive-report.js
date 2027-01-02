@@ -303,9 +303,11 @@ require.cache[authPath] = {
   id: authPath, filename: authPath, loaded: true,
   exports: {
     requireAuth: () => ({ companyCode: COMPANY, isPlatformAdmin: ACCESS }),
-    // report.js also gates on hasDivisionAccess(payload, 'executive'); mirror the
-    // real "platform admins always pass" rule for the mocked admin payload.
+    // report.js also gates on mapOnlyHeld(payload, 'executive') (the Executive
+    // page's own rule); mirror the real "platform admins always pass" rule for
+    // the mocked admin payload.
     hasDivisionAccess: (payload) => Boolean(payload && payload.isPlatformAdmin),
+    mapOnlyHeld: (payload) => Boolean(payload && payload.isPlatformAdmin),
   },
 };
 

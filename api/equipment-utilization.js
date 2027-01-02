@@ -4,8 +4,9 @@
  *
  *   GET ?division=all&year=2027     the whole company: the Executive
  *                                   division's Equipment tab, and the Usage tab
- *                                   of the Equipment page. Executive access or
- *                                   a company admin.
+ *                                   of the Equipment page. Executive access
+ *                                   as the Executive page lets in (auth.js
+ *                                   mapOnlyHeld), or a company admin.
  *   GET ?division=all&year=2027&machine=KEY
  *                                   → { ok, jobs }: that machine's work, job
  *                                   by job, and Trucking's and Dust's by
@@ -38,16 +39,20 @@
  */
 
 const { neon } = require('@neondatabase/serverless');
-const { requireAuth, hasDivisionAccess } = require('./lib/auth');
+const { requireAuth, hasDivisionAccess, mapOnlyHeld, levelFor } = require('./lib/auth');
 const M = require('./lib/equipment-metrics');
 
 const isCompanyAdmin = p => !!p && (p.role === 'admin' || !!p.isPlatformAdmin);
 
+// A division's own view goes by the login's level there as the division's
+// pages read it (auth.js levelFor): an older account with no role map is its
+// account-wide role, so an older level 3 sees the costs on its division's
+// panel as it sees the division's other money.
 function canSeeCosts(payload, focus) {
   if (isCompanyAdmin(payload)) return true;
-  if (hasDivisionAccess(payload, 'executive')) return true;
-  const role = payload && payload.divisionRoles && typeof payload.divisionRoles === 'object' ? payload.divisionRoles[focus] : null;
-  return focus !== 'all' && (role === 'admin' || role === 'level3');
+  if (mapOnlyHeld(payload, 'executive')) return true;
+  const role = focus !== 'all' && hasDivisionAccess(payload, focus) ? levelFor(payload, focus) : null;
+  return role === 'admin' || role === 'level3';
 }
 
 module.exports = async (req, res) => {
@@ -77,7 +82,7 @@ module.exports = async (req, res) => {
   const q = req.query || {};
   const focus = String(q.division || 'all').toLowerCase();
   if (focus === 'all') {
-    if (!isCompanyAdmin(payload) && !hasDivisionAccess(payload, 'executive')) return res.status(403).json({ ok: false, error: 'You do not have access to the Executive Division' });
+    if (!isCompanyAdmin(payload) && !mapOnlyHeld(payload, 'executive')) return res.status(403).json({ ok: false, error: 'You do not have access to the Executive Division' });
   } else if (!M.FOCUS_DIVISIONS.includes(focus)) {
     return res.status(400).json({ ok: false, error: 'Unknown division' });
   } else if (!hasDivisionAccess(payload, focus)) {

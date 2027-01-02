@@ -159,6 +159,11 @@
       background: rgba(34,197,94,0.08);
       border-color: var(--green);
     }
+    /* Said in place of Manage System and Equipment when the login is no longer
+       an admin (adminStoodDown). */
+    .admin-gone-note { font-size: 0.72rem; color: #fbbf24; }
+    /* Manage System or Equipment while the server is asked (adminAsk). */
+    .add-user-btn[aria-busy="true"] { cursor: progress; opacity: 0.7; }
     /* A scheduled report that failed or was missed — see Auto Reports. */
     .add-user-btn.has-flag { position: relative; }
     .add-user-btn.has-flag::after {
@@ -1643,7 +1648,8 @@
         <span class="platform-badge" id="platformBadge" style="display:none">Platform Admin</span>
       </div>
       <a class="add-user-btn" id="eqRenameBtn" href="equipment-rename.html" style="display:none;text-decoration:none" title="Every machine's usage across the company, and renaming from the equipment register">Equipment</a>
-      <button class="add-user-btn" id="addUserBtn"        style="display:none" onclick="openUserModal()">+ Manage System</button>
+      <button class="add-user-btn" id="addUserBtn"        style="display:none" onclick="openUserModalChecked()">+ Manage System</button>
+      <span class="admin-gone-note" id="adminGoneNote" role="status" hidden>You are no longer an admin here.</span>
       <button class="sign-out-btn" onclick="signOut()">Sign Out</button>
     </div>
   </header>
@@ -2839,12 +2845,16 @@
         }
         const data = await res.json();
         if (res.ok && data.ok && data.user) {
+          // The role too: a login with no role map stood down from admin
+          // changes nothing else, and kept Manage System and Equipment.
           const before = JSON.stringify({
+            role:             user.role,
             divisionRoles:    user.divisionRoles,
             allowedDivisions: user.allowedDivisions,
             isPlatformAdmin:  user.isPlatformAdmin,
           });
           const after = JSON.stringify({
+            role:             data.user.role,
             divisionRoles:    data.user.divisionRoles,
             allowedDivisions: data.user.allowedDivisions,
             isPlatformAdmin:  data.user.isPlatformAdmin,
@@ -3142,6 +3152,95 @@
       if (location.hash === '#data-check') dcLinkOpen();
       window.addEventListener('hashchange', () => { if (location.hash === '#data-check') dcLinkOpen(); });
     }
+
+    // ── Still an admin? ─────────────────────────────────────────────────────
+    // Manage System and Equipment are drawn from the sign-in this page holds.
+    // A page left open since the login was stood down from admin still shows
+    // them, so each asks the server first, as the page does on load
+    // (/api/auth/verify): true or false; null when the server could not be
+    // asked, and then the cached sign-in stands, as elsewhere on this page.
+    // The server refuses everything behind both either way. A server that has
+    // not answered in ADMIN_ASK_MS counts as not asked.
+    const ADMIN_ASK_MS = 5000;
+    async function adminNow() {
+      const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+      const timer = ctl ? setTimeout(() => ctl.abort(), ADMIN_ASK_MS) : null;
+      try {
+        const res = await fetch('/api/auth/verify', { headers: { Authorization: `Bearer ${token}` }, signal: ctl ? ctl.signal : undefined });
+        if (res.status === 401) {
+          localStorage.removeItem('fct_token');
+          localStorage.removeItem('fct_user');
+          localStorage.removeItem('fct_division');
+          window.location.replace('index.html');
+          return false;
+        }
+        const data = await res.json();
+        if (res.ok && data.ok && data.user) {
+          const still = data.user.role === 'admin' || data.user.isPlatformAdmin === true;
+          // What the server says now, kept for this page's next load and the
+          // other pages, as permRefresh keeps it.
+          if (!still) { try { localStorage.setItem('fct_user', JSON.stringify(Object.assign({}, user, data.user))); } catch {} }
+          return still;
+        }
+      } catch {
+        // Network or server error, or no answer in time: the cached sign-in
+        // stands.
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+      return null;
+    }
+    // No longer an admin: both buttons go, and the page says why. No reload.
+    function adminStoodDown() {
+      for (const id of ['addUserBtn', 'eqRenameBtn']) {
+        const b = document.getElementById(id);
+        if (b) b.style.display = 'none';
+      }
+      const note = document.getElementById('adminGoneNote');
+      if (note) note.hidden = false;
+    }
+    let _adminAsking = false;
+    // adminNow, with the clicked button showing that it is waiting: busy at
+    // once (a second click does nothing), and "Checking…" once the wait is
+    // long enough to notice, so a quick answer does not flicker. Put back as
+    // it was when the server answers, or does not in time.
+    async function adminAsk(btn) {
+      _adminAsking = true;
+      const label = btn.textContent;
+      btn.setAttribute('aria-busy', 'true');
+      if (btn.tagName === 'BUTTON') btn.disabled = true;
+      btn.style.minWidth = btn.offsetWidth + 'px';
+      const slow = setTimeout(() => { btn.textContent = 'Checking…'; }, 300);
+      try {
+        return await adminNow();
+      } finally {
+        clearTimeout(slow);
+        btn.textContent = label;
+        btn.removeAttribute('aria-busy');
+        if (btn.tagName === 'BUTTON') btn.disabled = false;
+        btn.style.minWidth = '';
+        _adminAsking = false;
+      }
+    }
+    // Manage System's button: opened only if the server still says admin.
+    async function openUserModalChecked() {
+      if (_adminAsking) return;
+      if (await adminAsk(document.getElementById('addUserBtn')) === false) { adminStoodDown(); return; }
+      openUserModal();
+    }
+    // The Equipment link: followed only if the server still says admin. A
+    // link opened in a new tab (a modifier key, or not the main button) goes
+    // as before; the Equipment page and its server check for themselves.
+    document.getElementById('eqRenameBtn').addEventListener('click', e => {
+      if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      if (_adminAsking) return;
+      const href = e.currentTarget.getAttribute('href');
+      adminAsk(e.currentTarget).then(still => {
+        if (still === false) adminStoodDown();
+        else window.location.href = href;
+      });
+    });
 
     // ── User modal ──────────────────────────────────────────────────────────
     const ROLE_SHORT = {

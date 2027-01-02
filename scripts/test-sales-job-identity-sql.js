@@ -49,15 +49,15 @@
  *                                             by a login moved up since (level
  *                                             2, level 3) keeps them as stored
  *                                             too. The mark is never stored.
- *                                             Where a sales login's save sent
- *                                             any of them other than as stored
- *                                             (a tab opened at level 2, its
- *                                             login moved down to sales since,
- *                                             changing the contract), the
- *                                             answer names them (`kept`) with
- *                                             the line the pages show; a sales
- *                                             tab's own copy is answered
- *                                             without it.
+ *                                             Each of them a sales login's
+ *                                             save sent is named (`kept`)
+ *                                             with the line the pages show,
+ *                                             whatever its value (a tab opened
+ *                                             at level 2, its login moved down
+ *                                             to sales since); of a sales
+ *                                             tab's own copy, each put back on
+ *                                             it but its Field Type and Scope
+ *                                             of Work (SF-009).
  *   PUT, a job with no record                 not made by the sales level, nor
  *                                             from a copy read by it, by a
  *                                             login moved up since: refused
@@ -133,6 +133,8 @@ const H = {
   projects: require(path.join(ROOT, 'api/projects.js')),
 };
 const { requireAuth } = require(path.join(ROOT, 'api/lib/auth.js'));
+const { SALES_HIDDEN_JOB_KEYS, SALES_CARD_JOB_KEYS } = require(path.join(ROOT, 'api/lib/money-redact.js'));
+const { salesKeptDetail } = require(path.join(ROOT, 'api/lib/job-money-keep.js'));
 
 let passed = 0, failed = 0;
 function assert(label, cond, detail) {
@@ -443,9 +445,15 @@ async function testSaves() {
     r = await call(H.data, 'PUT', { key }, { value: blank, costFree: true }, U[who]);
     after = (await stored(key)).value;
     // The job's Home pin is the card's, not the sales level's (owner's call,
-    // 2026-12-22): kept as stored (none here), and named kept.
-    assert(`${d}: ${who} saves them blank or 0: 200, each as stored, its pin kept as stored and named kept`, r.statusCode === 200
-      && HIDDEN.every(k => J(after[k]) === J(JOB()[k])) && !('pinned' in after) && (r.body.kept || []).includes('pinned'),
+    // 2026-12-22): kept as stored (none here), and named kept. Named by what
+    // was sent, never by the stored value (SF-009, owner's call of
+    // 2026-12-29): of its own copy (read as sales), every one it sends but
+    // the Field Type and Scope of Work, which the pages say of themselves.
+    const sentHidden = SALES_HIDDEN_JOB_KEYS.filter(k => Object.prototype.hasOwnProperty.call(blank, k) && k !== 'field-type' && k !== 'scope-of-work');
+    assert(`${d}: ${who} saves them blank or 0: 200, each as stored, its pin kept as stored; the contract, invoices and pin it sent named kept`,
+      r.statusCode === 200 && HIDDEN.every(k => J(after[k]) === J(JOB()[k])) && !('pinned' in after)
+      && J(r.body.kept) === J(sentHidden) && r.body.kept.includes('pinned') && sentHidden.some(k => !SALES_CARD_JOB_KEYS.includes(k))
+      && r.body.detail === salesKeptDetail(sentHidden),
     `${show(r)} ${JSON.stringify(after)}`);
 
     // A copy from before this rule, as a tab open since then holds it: the
@@ -600,7 +608,6 @@ async function testInserts() {
 async function testKeptSaid() {
   console.log('\n[a sales save that sent the contract or invoices other than as stored: saved, and told which were kept]');
   await setup();
-  const { SALES_KEPT_DETAIL } = require(path.join(ROOT, 'api/lib/job-money-keep.js'));
   for (const { d, p, sales, basic } of DIVS) {
     const key = p + 'project_' + JOB_ID;
     // A tab opened at level 2, its login moved down to sales since: it still
@@ -614,13 +621,19 @@ async function testKeptSaid() {
     let after = (await stored(key)).value;
     assert(`${d}: a level 2 tab, its login moved down to sales, changes the contract and retention: 200, both kept as stored, its end date taken`,
       r.statusCode === 200 && after['contract-amount'] === '250000' && after.retention === '7' && after['end-date'] === '2027-06-02', `${show(r)} ${JSON.stringify(after)}`);
-    assert(`${d}:   the answer names the two kept, with the line the pages show`, r.body && J(r.body.kept) === J(['contract-amount', 'retention'])
-      && r.body.detail === SALES_KEPT_DETAIL, show(r));
-    // The same tab, nothing of the money changed: no such line.
+    // Named by what the copy sent, never by the stored value (SF-009): every
+    // hidden key the level 2 copy carries, the two changed among them.
+    const sentHidden = SALES_HIDDEN_JOB_KEYS.filter(k => Object.prototype.hasOwnProperty.call(l2, k));
+    assert(`${d}:   the answer names every hidden key the copy sent, the two among them, with the line the pages show`, r.body
+      && J(r.body.kept) === J(sentHidden) && r.body.kept.includes('contract-amount') && r.body.kept.includes('retention')
+      && r.body.detail === salesKeptDetail(sentHidden), show(r));
+    const changedAnswer = J(r.body);
+    // The same tab, nothing of the money changed: the same answer, so a
+    // change is not told from the job's own value (before: nothing named).
     await put(key, JOB());
     r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, l2, { 'end-date': '2027-06-03', dailyRows: [] }), costFree: true }, U[moved]);
-    assert(`${d}:   its save that changes none of them: 200, nothing named kept`, r.statusCode === 200 && !('kept' in r.body) && !('detail' in r.body)
-      && (await stored(key)).value['end-date'] === '2027-06-03', show(r));
+    assert(`${d}:   its save that changes none of them: 200, the same answer as the one that changed two (regression: before, nothing named)`,
+      r.statusCode === 200 && J(r.body) === changedAnswer && (await stored(key)).value['end-date'] === '2027-06-03', `${show(r)} vs ${changedAnswer}`);
     await q(`UPDATE users SET division_roles = $1::jsonb WHERE id = $2`, [JSON.stringify(roles), U[moved].id]);
 
     // A sales tab's own copy, read without them: nothing named kept.
@@ -629,12 +642,20 @@ async function testKeptSaid() {
     r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, own, { 'end-date': '2027-06-04', dailyRows: [] }), costFree: true }, U[sales[0]]);
     assert(`${d}: ${sales[0]} saves its own copy: 200, nothing named kept, its end date taken`, r.statusCode === 200 && !('kept' in r.body)
       && (await stored(key)).value['end-date'] === '2027-06-04', show(r));
-    // Blank where the stored record has none: not a change.
+    // One put on its own copy (a change put back after a Conflict): named
+    // whatever it is, blank where the stored record has none too, so the
+    // answer never tells a guess from the job's value (before: not named).
     const plain = JOB();
     delete plain['contract-value'];
-    await put(key, plain);
-    r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, own, { 'contract-value': '', dailyRows: [] }), costFree: true }, U[sales[0]]);
-    assert(`${d}: ${sales[0]} sends one blank that the stored record has not: 200, nothing named kept`, r.statusCode === 200 && !('kept' in r.body), show(r));
+    const answers = [];
+    for (const [rec, sent] of [[plain, ''], [plain, '250000'], [JOB(), '250000'], [JOB(), '1']]) {
+      await put(key, rec);
+      r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, own, { 'contract-value': sent, dailyRows: [] }), costFree: true }, U[sales[0]]);
+      answers.push(r.statusCode + ' ' + J(r.body));
+      assert(`${d}: ${sales[0]}'s own copy sends contract-value ${sent ? `"${sent}"` : 'blank'}${rec === plain ? ', none stored' : ''}: 200, named kept, stored as it was`,
+        r.statusCode === 200 && J(r.body.kept) === J(['contract-value']) && J((await stored(key)).value['contract-value']) === J(rec['contract-value']), show(r));
+    }
+    assert(`${d}:   one answer for all four`, new Set(answers).size === 1, answers);
     // Level 2 changing the contract is stored, and nothing named kept.
     await put(key, JOB());
     r = await call(H.data, 'PUT', { key }, { value: Object.assign({}, l2, { 'contract-amount': '300000', dailyRows: [] }), costFree: true }, U[basic[1]]);

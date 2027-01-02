@@ -1345,6 +1345,8 @@ async function cleanUp() {
     await dpage.goto(`${baseUrl}/divisions.html`, { waitUntil: 'domcontentloaded' });
     await sleep(1200);
     await dpage.click('#addUserBtn');
+    // Manage System asks the server first (SF-010): the window opens once it answers.
+    await dpage.waitForFunction(() => document.getElementById('userModalBackdrop').classList.contains('open'), null, { timeout: 8000 }).catch(() => {});
     await dpage.click('#muTabBtnBranding');
     let brandReady = true;
     try { await dpage.waitForFunction(() => !document.getElementById('br-name').disabled, null, { timeout: 10000 }); }
@@ -1812,6 +1814,8 @@ async function cleanUp() {
     await apage.goto(`${baseUrl}/divisions.html`, { waitUntil: 'domcontentloaded' });
     await sleep(1200);
     await apage.click('#addUserBtn');
+    // Manage System asks the server first (SF-010): the window opens once it answers.
+    await apage.waitForFunction(() => document.getElementById('userModalBackdrop').classList.contains('open'), null, { timeout: 8000 }).catch(() => {});
     await apage.click('#muTabBtnReports');
     await apage.waitForFunction(n => [...document.querySelectorAll('.ar-row')].some(r => r.textContent.includes(n)), SCHED_REPORT, { timeout: 10000 }).catch(() => {});
     const arRow = apage.locator('.ar-row', { hasText: SCHED_REPORT });
