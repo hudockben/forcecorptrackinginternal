@@ -65,6 +65,9 @@ Module._load = function (request, parent, isMain) {
       hasDivisionAccess: () => true,
       // A caller who may set job money (level 3): the rows' money as sent.
       mayPriceBid: () => true,
+      // …and so may delete one row (level 2 and up): a payroll row's delete
+      // is refused for being payroll's, not for the level.
+      capabilities: () => ({ canUpload: true }),
     };
   }
   return origLoad.apply(this, arguments);
