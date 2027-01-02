@@ -329,6 +329,9 @@ function* modelEvents(turn) {
 function FakeAnthropic() {
   this.messages = {
     create: body => {
+      // A new chat's title on the live site (part 2): answered apart, so the
+      // answer's calls keep their numbers.
+      if (body && body.model === 'claude-haiku-5-5') return Promise.resolve({ content: [{ type: 'text', text: 'Sample title' }] });
       const i = modelCalls.length;
       modelCalls.push(JSON.parse(JSON.stringify(body)));
       if (onModelCall) onModelCall(i);

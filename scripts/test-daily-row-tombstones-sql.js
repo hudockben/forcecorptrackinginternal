@@ -662,14 +662,16 @@ const entryRows = id => q('SELECT row_id, division FROM daily_tracking WHERE com
     ok('  prebuildIndexes drops it and builds it again, valid', out[0] && out[0].dropped && out[0].built && s && s.valid === true && s.uniq === false, [out, s]);
     await q(`DELETE FROM daily_tracking WHERE row_id = 'dt-dup1'`);
 
-    // A database with no daily_tracking: nothing else is sent.
+    // A database with none of the tables: nothing else is sent (one look
+    // for each index's table; Mathis's search index is in the list too).
     const sent = [];
     const none = async (strings, ...values) => {
       sent.push(Array.isArray(strings) ? strings.join('?') : String(strings));
       return /to_regclass/.test(sent[sent.length - 1]) ? [{ present: false }] : [];
     };
     out = await runSchema.prebuildIndexes(none, log);
-    ok('without daily_tracking it does nothing', out[0] && out[0].skipped && !out[0].built && sent.length === 1, [out, sent]);
+    ok('without daily_tracking it does nothing', out[0] && out[0].skipped && !out[0].built
+      && out.every(o => o.skipped && !o.built) && sent.length === out.length, [out, sent]);
 
     // Inside a transaction CONCURRENTLY is refused: logged, and the run goes on.
     await q('DROP INDEX IF EXISTS idx_dt_company_division_updated');

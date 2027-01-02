@@ -676,15 +676,17 @@ async function main(chromium, exe) {
     ok('  at its foot: Library, and What I can read for you', await shown(p, '#openLibrary') && await shown(p, '#access summary')
       && (await rect(p, '#openLibrary')).y > (await rect(p, '#threadLists')).y);
     // The search: instant, by title, and it says what it searches.
-    const ph = await p.$eval('#chatQ', i => i.placeholder);
-    ok('the search box says it searches chat titles', /title/i.test(ph), ph);
+    const ph = await p.$eval('#chatQ', i => i.placeholder + ' | ' + i.getAttribute('aria-label'));
+    ok('the search box says it searches chat titles (and, with part 2, what was said in them)', /title/i.test(ph), ph);
     await p.type('#chatQ', 'sample field');
     await p.waitForTimeout(60);
     const found = await p.$$eval('#threadLists li[data-id]', l => l.map(x => Number(x.dataset.id)));
     ok('  typing filters the listed chats by title at once', JSON.stringify(found) === '[110,120,118,301]', JSON.stringify(found));
     ok('  and says how many match, politely', /3|4 chats match/.test(await p.$eval('#chatFindLive', x => x.textContent)), await p.$eval('#chatFindLive', x => x.textContent));
     await p.fill('#chatQ', 'zzz nothing');
-    await p.waitForTimeout(60);
+    // Part 2: the page asks the server what was said a moment later; this
+    // stub answers without hits (an older server), so it stays a title filter.
+    await p.waitForFunction(() => !document.getElementById('chatNoMatch').hidden, null, { timeout: 3000 }).catch(() => {});
     const none = await p.$eval('#chatNoMatch', x => ({ hidden: x.hidden, t: x.textContent }));
     ok('  nothing found: says so, and that only the listed chats\' titles are searched',
       !none.hidden && /titles/.test(none.t) && /listed/.test(none.t) && /not what was said/.test(none.t), JSON.stringify(none));
@@ -825,7 +827,7 @@ async function main(chromium, exe) {
   // button reads the list again (History's did), so the count read does.
   await section('a chat shared while the page is open comes into the column on a desk', async () => {
     const p = await open({ clock: true, theirs: () => [] });
-    const lists = () => S.calls.filter(c => c.method === 'GET' && c.url === '/api/ai/mathis-module').length;
+    const lists = () => S.calls.filter(c => c.method === 'GET' && /^\/api\/ai\/mathis-module(\?windows=1)?$/.test(c.url)).length;
     const at0 = lists();
     const head0 = await shown(p, '#threadsSharedHead');
     S.theirs.push({ id: 303, owner: 'test.foreman.two', title: 'Sample shared question', sharedAt: new Date(S.now).toISOString(), pinned: false, isNew: true });

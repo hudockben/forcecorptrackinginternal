@@ -17,7 +17,7 @@
  * What it holds the endpoint to (PLAN-share §2, §7, §8.1):
  *   - a pin is one person's mark; pin and unpin are idempotent POSTs;
  *   - a pin is checked when written: only a conversation the caller can open
- *     now (their own, from this page) — anything else, whoever's and however
+ *     now (their own, from this page or a window) — anything else, whoever's and however
  *     missing, is one byte-identical 404 "This conversation isn't available.";
  *   - at most 20 pins; the 21st is refused in the plan's sentence, and two
  *     tabs pinning at once cannot pass the limit between them;
@@ -275,9 +275,8 @@ function mkRes() {
         ['another company\'s', U.owner, farOff],
         ['one that does not exist', U.owner, missing],
         ['one forgotten', U.owner, forgotten],
-        ['the caller\'s own from a division panel (not this page)', U.owner, panel],
-        ['the caller\'s own personal-mode one', U.owner, personal],
         ['the owner\'s own, asked by another company\'s login', U.far, mine],
+        ['the owner\'s own window chat, asked by another company\'s login', U.far, panel],
       ];
       const bodies = new Set();
       for (const [label, who, id] of cases) {
@@ -293,6 +292,11 @@ function mkRes() {
       assert('…and not one mark was written for any of them', stray[0].n === 0, JSON.stringify(stray));
       const owned = await pin(U.owner.token, mine);
       assert('while the caller\'s own from this page pins', owned.statusCode === 200);
+      // The page lists the caller's window chats now (part 2), so they pin.
+      const ownPanel = await pin(U.owner.token, panel);
+      const ownPersonal = await pin(U.owner.token, personal);
+      assert('…and so do the caller\'s own from a division window and a personal page (the page lists them now)',
+        ownPanel.statusCode === 200 && ownPersonal.statusCode === 200, JSON.stringify([ownPanel.body, ownPersonal.body]));
       const old = await call({ query: { id: String(theirs) }, token: U.owner.token });
       assert('the older owner call GET ?id keeps its own 404 words', old.statusCode === 404 && old.body.error === 'Conversation not found.', JSON.stringify(old.body));
       await q('DELETE FROM mathis_threads WHERE user_id = ANY($1)', [[U.owner.id, U.other.id, U.far.id]]);

@@ -422,8 +422,8 @@ console.log('\n══════════ pinning one ═══════�
   assert('  in one READ COMMITTED transaction, behind a lock on this person\'s pins',
     tx >= 0 && statements[tx].values[0] === 'ReadCommitted' && lock === tx - 2 && statements.indexOf(put) === tx - 1
       && statements[lock].values.some(v => v === `mathis-pins:${COMPANY}:${USER_ID}`), JSON.stringify(statements.map(s => s.text.slice(0, 40))));
-  assert('  the pin itself checks the conversation is the caller\'s own, from this page, in the same statement',
-    put && scopedToCaller(put) && /division = 'all'/.test(put.text) && /FROM mathis_threads\s+WHERE id = \?/.test(put.text) && put.values.includes(12));
+  assert('  the pin itself checks the conversation is the caller\'s own (from this page or a window), in the same statement',
+    put && scopedToCaller(put) && /FROM mathis_threads\s+WHERE id = \? AND \(\(company_code = \? AND user_id = \?\)\s+OR/.test(put.text) && put.values.includes(12));
   assert('  counts only the caller\'s other pins they can open, against the limit',
     put && /k\.thread_id <> \?/.test(put.text) && /o\.user_id = \?/.test(put.text) && /n\.pins < \?/.test(put.text) && put.values.includes(handler.PIN_LIMIT));
   const pinsRead = statements.findIndex(s => /mathis_thread_shares/.test(s.text) && /k\.pinned_at IS NOT NULL/.test(s.text) && /mathis_turn_sources/.test(s.text));
@@ -443,7 +443,7 @@ console.log('\n══════════ pinning one ═══════�
   const off = statements.find(s => /UPDATE mathis_thread_marks/.test(s.text));
   assert('unpinning: 200 { ok, id, pinned: false }', offOk.statusCode === 200 && JSON.stringify(offOk.body) === JSON.stringify({ ok: true, id: 12, pinned: false }));
   assert('  clears the pin in one statement that checks the conversation is the caller\'s own, and deletes nothing',
-    off && scopedToCaller(off) && /division = 'all'/.test(off.text) && /SET pinned_at = NULL/.test(off.text) && !statements.some(s => /DELETE/.test(s.text)));
+    off && scopedToCaller(off) && /WHERE id = \? AND \(\(company_code = \? AND user_id = \?\)\s+OR/.test(off.text) && /SET pinned_at = NULL/.test(off.text) && !statements.some(s => /DELETE/.test(s.text)));
 
   const bodies = new Set();
   for (const action of ['pin', 'unpin']) {
@@ -1649,7 +1649,7 @@ if (!JSDOM) {
   assert('  and the empty-conversation panel gets out of the way', !doc.querySelector('.mathis-hello'));
   assert('the new conversation is remembered for this tab',
     win.sessionStorage.getItem('fct_mathis_thread_all') === '77' && M.threadId() === 77);
-  const listReads = p.calls.filter(c => c.url === '/api/ai/mathis-module' && c.method === 'GET').length;
+  const listReads = p.calls.filter(c => /^\/api\/ai\/mathis-module(\?windows=1)?$/.test(c.url) && c.method === 'GET').length;
   assert('  and the history list is re-read so it appears there without a reload', listReads >= 2, String(listReads));
 
   // ── the table
@@ -2150,7 +2150,7 @@ if (!JSDOM) {
       !note.hidden && note.textContent === 'You can pin up to 20 conversations. Unpin one first.' && note.getAttribute('role') === 'status'
         && ids(d, '#threads').join() === '50,51' && pinOf(50).getAttribute('aria-pressed') === 'false', note.textContent);
     answer = (body, reply) => reply(404, { error: 'This conversation isn\'t available.' });
-    const reads = () => pp.calls.filter(c => c.method === 'GET' && c.url === '/api/ai/mathis-module').length;
+    const reads = () => pp.calls.filter(c => c.method === 'GET' && /^\/api\/ai\/mathis-module(\?windows=1)?$/.test(c.url)).length;
     const before = reads();
     pinOf(50).click();
     await settle();
