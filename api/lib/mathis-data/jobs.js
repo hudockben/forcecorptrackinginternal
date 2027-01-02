@@ -63,7 +63,12 @@ const divisionLabel = d => LABEL[d] || d;
 
 // The daily read's ceiling. A year of a busy division is well under it; a
 // question that would need more is asked again with a narrower window, which
-// the digest's loadCapped flag tells the model to do.
+// the digest's loadCapped flag tells the model to do. A question about one
+// job (or a few) reads only those jobs' entries (engine.js jobsWantedFor)
+// when every job name it asks for is on the job lists, so there the ceiling
+// counts those jobs' entries, not the company's. A name that is not on them
+// (misspelt, archived, unknown), even beside a listed one, reads every listed
+// job as before, and there the ceiling counts every listed job's entries.
 const DAILY_ROW_CAP = 25000;
 
 // Where each division keeps a job's Construction Schedule (the pages'
@@ -1120,6 +1125,9 @@ const dailyEntries = {
   // production show these; what an entry cost is Cost Tracking's.
   tabs: ['mob-entry', 'schedule', 'cost'],
   dateField: 'date',
+  // A row's job and job number are its job's (load: names), so a filter on
+  // them narrows the read to the jobs it can match (engine.js jobsWantedFor).
+  jobFields: ['job', 'job_number'],
   fields: {
     date:        { type: 'date', label: 'Date' },
     division:    { type: 'text', label: 'Division' },
@@ -1172,9 +1180,16 @@ const dailyEntries = {
     for (const [, list] of lists) {
       for (const p of list) names.set(String(p.id), { job: report.projName(p), job_number: report.projJob(p) || null });
     }
-    const ids = [...names.keys()];
     const divisions = scope.divisions.filter(d => lists.has(d));
     const jobNames = listedNames(lists);
+    // One-job reads (engine.js jobsWantedFor): a job whose own name and
+    // number fail the query's job filters has no row in the answer, so its
+    // id is left out of the read — and out of the row ceiling below, which
+    // a company's other jobs could otherwise fill before this job's older
+    // entries. The test is handed exactly what each of the job's rows
+    // carries (names, as the rows below take it).
+    const wanted = typeof scope.jobsWanted === 'function' ? scope.jobsWanted(jobNames) : null;
+    const ids = wanted ? [...names.keys()].filter(id => wanted(names.get(id))) : [...names.keys()];
     if (!ids.length || !divisions.length) return { rows: [], unreadable, jobNames, archivedJobs: archived };
 
     const from = scope.from || null;
