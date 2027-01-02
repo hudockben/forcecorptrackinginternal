@@ -83,9 +83,16 @@ const QUARRY_ROW = E.defineStore({
   kind: KINDS.quarryRow, key: /^fct_quarry_(daily|crushing)$/, division: 'quarry', shape: 'array', id: 'id',
   injected: { prefixes: ['tsq-'], tabFields: [] },
 });
+// A Sales Tracking line's fields, as the Quarry page keeps them
+// (quarry.html normalizeSalesRow): what a one-line op may write (7B-1,
+// api/lib/quarry-entries.js). Price / Ton is a sale price, not pay: every
+// Quarry level writes it, as on the page.
+const SALES_FIELDS = Object.freeze(['id', 'date', 'locationId', 'locationName', 'employeeId', 'employeeName',
+  'customerId', 'customerName', 'productId', 'productName', 'tons', 'payment', 'pricePerTon']);
 const QUARRY_SALE = E.defineStore({
   kind: KINDS.quarrySale, key: 'fct_quarry_sales', division: 'quarry', shape: 'array', id: 'id',
   injected: { prefixes: ['qss-'], tabFields: SALES_TAB_FIELDS },
+  pageFields: SALES_FIELDS,
 });
 const TRUCK_ENTRY = E.defineStore({
   kind: KINDS.truckEntry, key: 'fct_truck_division', division: 'trucking', shape: 'array', id: 'id',
@@ -401,7 +408,7 @@ async function removeFromBlob(sql, co, key, { prefix = null, ids = null, source 
 }
 
 module.exports = {
-  KINDS, DUST_ROW_SCOPE, EES_TAB_FIELDS, icBillingId,
+  KINDS, DUST_ROW_SCOPE, EES_TAB_FIELDS, SALES_FIELDS, icBillingId,
   QUARRY_ROW, QUARRY_SALE, TRUCK_ENTRY, DUST_OB_ROW, DUST_EES_ROW, IC_BILLING, STORE_OF_KEY, storeFor,
   withWaitBudget, withReadBudget, READ_WAIT_MS, waitDeadline, finishBudget, withTomb, currentTomb, BUSY_MESSAGE, busyWait: waitBeforeRetry,
   stampInjected, stampChanged, injectBlob, droppedTombs, tombOf, removeFromBlob,

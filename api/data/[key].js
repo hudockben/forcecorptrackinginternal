@@ -11,6 +11,7 @@ const { sweepInjectedObRows } = require('../lib/dust-ob-injected');
 // The server's write stamps on the lists payroll and the scale house write
 // into are no page's field (lib/injected-stores.js withoutStamps).
 const { withoutStamps } = require('../lib/injected-stores');
+const QUARRY_ENTRIES = require('../lib/quarry-entries');
 // What a job page left open since before the current build may still do.
 const { MIN_LIST_REV, pageRev, minPageRevFor, isCurrentPage, oldJobPage, refuseOldPage, refuseOldSchedule } = require('../lib/page-rev');
 // A save that would wipe a list: refused (api/lib/wipe-guard.js).
@@ -739,6 +740,13 @@ module.exports = async (req, res) => {
   const SE = key === 'fct_scheduler_assignments' || key === 'fct_scheduler_crews' ? require('../lib/scheduler-entries') : null;
   if (SE && req.method === 'POST') return SE.handlePost(sql, req, res, payload, key, scopedKey);
   if (SE && req.method === 'PATCH') return SE.refusePatch(res);
+  // Quarry Sales Tracking's lines (api/lib/quarry-entries.js, 7B-1): changed
+  // one line at a time, or several all or nothing, on the version read
+  // (POST); no page sends one yet. Never by a partial update. Its whole save
+  // (PUT, below) is weighed by the page's build (QE.refuseWholeSave).
+  const QE = QUARRY_ENTRIES.isOpKey(key) ? QUARRY_ENTRIES : null;
+  if (QE && req.method === 'POST') return QE.handlePost(sql, req, res, payload, key, scopedKey);
+  if (QE && req.method === 'PATCH') return QE.refusePatch(res);
   // A list changed one entry at a time, on the version read
   // (api/lib/list-entries.js): no page sends one yet. Every other method is
   // answered as before.
@@ -811,8 +819,15 @@ module.exports = async (req, res) => {
     if (INVENTORY_RE.test(key)) value = inventoryShown(value);
 
     // Without the server's write stamps (above); before the Dust Control
-    // money answer below, which answers two of those lists.
-    value = withoutStamps(key, value);
+    // money answer below, which answers two of those lists. Quarry Sales
+    // Tracking keeps `_l`, the version each line was read at, and a line
+    // with no id of its own (or one an earlier line has) is given one first
+    // (quarry-entries.js forReader); its updated_at then the heal's.
+    if (QE) {
+      const shown = await QE.forReader(sql, payload.companyCode, key, value);
+      value = shown.value;
+      if (shown.version && rows.length) rows[0].updated_at = shown.version;
+    } else value = withoutStamps(key, value);
 
     // Dust Control money below level 3 in Dust Control (api/lib/dust-money.js):
     // Product Cost pay rates, the lists' pay rates, and the amounts of rows
@@ -961,6 +976,13 @@ module.exports = async (req, res) => {
     if (savedWithJobs(key) && !isCurrentPage(req, payload, divisionForKey(key) || 'turf')) {
       return refuseOldPage(res, req, payload, `a save of ${key}`);
     }
+    // A quarry list changed one line at a time (quarry-entries.js, 7B-1) is
+    // saved whole only by a Quarry page of no build while its key has no
+    // floor yet (every Quarry page today): from a page of build 1 on (which
+    // never sends one) it is refused, "saved one line at a time", and below
+    // a key's floor (page-rev.js MIN_QUARRY_REV, from 7B-2) with the reload
+    // line; a delete and ?force=1 alike, at every level, nothing written.
+    if (QE && QE.refuseWholeSave(req, res, payload, key, `${value === null ? 'a delete' : 'a save'} of ${key}`)) return;
     // A list (api/lib/list-entries.js: a division's pick lists and suppliers,
     // the CRM's records, the construction templates, the Scale of Economy
     // entries and units, Lucius's fields and spots) is saved whole only by a

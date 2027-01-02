@@ -1829,3 +1829,8 @@ module.exports = {
 // The print of a request's operations, as its receipt keeps it: a Mathis
 // card reads its own receipt (api/lib/mathis-actions/kinds/lists.js).
 module.exports.opsPrint = opsPrint;
+
+// The limits of one request (7B-1: api/lib/quarry-entries.js holds a page's several
+// quarry lines to the same).
+module.exports.MAX_OPS = MAX_OPS;
+module.exports.MAX_BODY_BYTES = MAX_BODY_BYTES;
