@@ -1505,7 +1505,8 @@ async function guard() {
     ok('every row tool before G2 unchanged (kind, family, homes, description, schema)', !changedT.length, changedT);
     ok('…and G2\'s three tools are added', same(addedT.slice().sort(), Object.keys(G2_TOOLS).sort()), addedT);
     ok('the families: those before, in their order, then job and planner (then the later lanes\')', same(now.families.slice(0, base.families.length), base.families)
-      && same(now.families.slice(base.families.length), ['job', 'planner'].concat(later.families.filter(f => !['job', 'planner'].includes(f)))), now.families);
+      // (a later lane's kinds in a family there before, 7B-3's Sales Tracking lines in quarry-sales, add no family)
+      && same(now.families.slice(base.families.length), ['job', 'planner'].concat(later.families.filter(f => !['job', 'planner'].includes(f) && !base.families.includes(f)))), now.families);
     ok('the records kinds: those before, then job', base.records && same(now.records.slice(0, base.records.length), base.records)
       && same(now.records.slice(base.records.length), ['job']), now.records);
     ok('the purchase-order tools unchanged', same(now.poTools, base.poTools));

@@ -16,6 +16,11 @@
  * Also: the model is told the Quarry page's lines are changed on that page
  * for now (with no division's name in the system prompt).
  *
+ * 7B-3: a Sales Tracking line, a scale ticket and a scale-house submission
+ * now open the Sales Tracking cards (family quarry-sales) and nothing else;
+ * Daily Tracking and Crushing still open nothing, and the model is told only
+ * those are changed on the page.
+ *
  * Run: node scripts/test-mathis-quarry-intent.js   (no database, no model)
  */
 const path = require('path');
@@ -56,22 +61,49 @@ const WRONG = [
   ['change Test Foreman One\'s rate to 30 in the quarry employee list', "a job division's Manage Lists"],
   ['add Test Loader 20 to the equipment list at the pit', "a job division's Manage Lists"],
 ];
+// 7B-3: a scale ticket, a scale-house submission and a Sales Tracking line
+// now open the Sales Tracking cards (the family one's own sale drafts share),
+// and nothing else: the wrong family stays shut.
+const SALES_NOW = /\bscale[\s-]*house\b|\b(?:scale|weigh)\s+ticket\b|\bsales\s+tracking\b/i;
+const onlySales = r => !r.po && r.families.every(f => f === 'quarry-sales') && r.delFamilies.every(f => f === 'quarry-sales')
+  && Object.keys(r.delKinds).every(f => f === 'quarry-sales');
 for (const [m, before] of WRONG) {
   const r = read(m);
-  ok(`"${m}" opens nothing (was ${before})`, opensNothing(r), r);
+  if (SALES_NOW.test(m)) ok(`"${m}" opens only the Sales Tracking cards (was ${before})`, onlySales(r) && r.families.includes('quarry-sales'), r);
+  else ok(`"${m}" opens nothing (was ${before})`, opensNothing(r), r);
 }
 
-section('Other quarry words still open nothing');
+section('Other quarry words still open nothing; Sales Tracking lines open their cards (7B-3)');
 for (const m of [
   'delete the 12/03 crushing entry',
   'change the loads on Monday\'s crushing row to 40',
   'add a crushing line for 12/03: 40 loads of Sample Quarry Product',
   'add a daily tracking line for Test Foreman One, 8 hours on the loader',
-  'change the price on the sales tracking line for Sample Customer A to 14',
-  'delete the 12/02 sales tracking line',
 ]) {
   const r = read(m);
   ok(`"${m}"`, opensNothing(r), r);
+}
+for (const [m, del] of [
+  ['change the price on the sales tracking line for Sample Customer A to 14', false],
+  ['delete the 12/02 sales tracking line', true],
+]) {
+  const r = read(m);
+  ok(`"${m}" opens the Sales Tracking cards${del ? ', the delete too' : ''}`, onlySales(r) && r.families.includes('quarry-sales') && r.delFamilies.includes('quarry-sales') === del, r);
+}
+// Which of the family's two deletes: a draft's words the drafts' alone, a
+// Sales Tracking line's (a line, row, load, scale ticket, or a sale taken off
+// Sales Tracking or the scale house) the lines' alone, neither both.
+for (const [m, kinds] of [
+  ['delete my Tuesday sale draft', ['qsales.delete']],
+  ['delete the Fuel cans quarry sale draft', ['qsales.delete']],
+  ['delete the 12/02 sales tracking line', ['quarry.sale.delete']],
+  ['delete the scale ticket for Sample Customer A', ['quarry.sale.delete']],
+  ['delete Tuesday\'s sale from sales tracking', ['quarry.sale.delete']],
+  ['delete the sale on 12/02 to Sample Customer A', null],
+]) {
+  const r = read(m);
+  const got = (r.delKinds || {})['quarry-sales'] || null;
+  ok(`"${m}": ${kinds ? 'the ' + kinds.join() + ' delete alone' : 'both deletes, as before'}`, r.delFamilies.includes('quarry-sales') && JSON.stringify(got) === JSON.stringify(kinds), r);
 }
 
 section('Requests that were right stay right');
@@ -106,11 +138,15 @@ for (const [m, f] of [
   ok('…and a booking delete still opens the booking delete', b.delFamilies.includes('scheduler-booking'), b);
 }
 
-section('The model is told the Quarry page\'s lines are changed there for now (no division named)');
+section('The model is told the Quarry page\'s other lines are changed there for now (no division named)');
 {
   const SYSTEM = require(path.join(ROOT, 'api/ai/mathis.js')).SYSTEM;
-  ok('the CHANGES part says the tracking lines have no card yet and are changed on their page',
-    /sales tracking, daily tracking and crushing lines[^.]*changed on (?:that|their|the) page/i.test(SYSTEM), SYSTEM.slice(SYSTEM.indexOf('CHANGES'), SYSTEM.indexOf('CHANGES') + 200));
+  // 7B-3: the Sales Tracking lines have their cards now; Daily Tracking and Crushing are still the page's.
+  ok('the CHANGES part says the daily tracking and crushing lines have no card yet and are changed on their page',
+    /daily tracking and crushing lines[^.]*changed on (?:that|their|the) page/i.test(SYSTEM) && !/sales tracking, daily tracking/i.test(SYSTEM),
+    SYSTEM.slice(SYSTEM.indexOf('CHANGES'), SYSTEM.indexOf('CHANGES') + 200));
+  ok('…and that a division\'s sales tracking lines take a card (up to ten on one, a delete one at a time)',
+    /to a division's sales tracking lines \(add or change up to ten lines on one card, or delete one/.test(SYSTEM));
   ok('…and names no division', !/\bQuarry\b/.test(SYSTEM));
 }
 

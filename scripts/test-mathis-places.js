@@ -213,13 +213,17 @@ const kindsOf = g => (Array.isArray(g.placeKinds) ? g.placeKinds : []);
   ok('the chat handler offers the place tools only on the gate\'s place words, outside the panel', /actionGate\.places && turnId && !panelTurn\s*\? actions_\.registry\.placeToolsFor\(authz, \{ kinds: actionGate\.placeKinds \}\)/.test(api));
   ok('  and tells the builders the console draws their cards', /places: renders\.includes\('places'\)/.test(api));
   const changes = (api.match(/\nCHANGES\n[\s\S]*?\n\nHOW TO ANSWER\n/) || [''])[0];
-  // The only thing put into the paragraph is the job-kind clauses
-  // (PR4_CHANGES: fixed words for each registered family), so no division can
-  // be; the paragraph the model is sent says the places too.
+  // The only things put into the paragraph are the job-kind clauses
+  // (PR4_CHANGES: fixed words for each registered family), 7B-0's line on the
+  // tracking lines no card changes yet (PAGE_ONLY_LINES: fixed words) and
+  // 7B-3's Sales Tracking clause (SALES_LINES_CHANGE: fixed words, once its
+  // kind is registered), so no division can be; the paragraph the model is
+  // sent says the places too.
   const sent = (/\nCHANGES\n([\s\S]*?)\n\n/.exec(require(path.join(ROOT, 'api/ai/mathis.js')).SYSTEM) || [])[1] || '';
   ok('CHANGES names the new places, with a card, where the level allows it, and no division', /or in their library's folders, the Safety Center or the report logo, with a card, where the user's level allows it/.test(changes)
     && /or in their library's folders, the Safety Center or the report logo, with a card, where the user's level allows it/.test(sent)
-    && !/[`]/.test(changes) && (changes.match(/\$\{/g) || []).length === (changes.match(/\$\{PR4_CHANGES\./g) || []).length);
+    && !/[`]/.test(changes) && (changes.match(/\$\{/g) || []).length === (changes.match(/\$\{PR4_CHANGES\.|\$\{SALES_LINES_CHANGE\}|\$\{PAGE_ONLY_LINES\}/g) || []).length
+    && /\nconst SALES_LINES_CHANGE = [^\n]*\n\s+\? "[^"$`]*" : '';\n/.test(api));
 
   section('The chat\'s line about where files go (the same gates)');
   const mathisApi = require(path.join(ROOT, 'api/ai/mathis.js'));
