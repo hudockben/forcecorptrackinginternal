@@ -785,8 +785,10 @@ console.log('\nT1. a read is drawn only when the user asked to see rows');
       && /"List the jobs projected to finish over budget\." — the same read with show "table"\. Then one line; the table carries the jobs\./.test(S));
   assert('  a lookup gets its figure in a line or two (no "its line and its table")',
     /A lookup gets its figure in a line or two\./.test(S) && !/its line and its table/.test(S) && !/no table beside the answer/.test(S));
-  assert('  still plain text, no markdown tables, and still no division named',
-    /markdown tables are not/.test(S) && !/\b(turf|paving|kiewit|mansio|trucking|quarry)\b/i.test(S));
+  // Part 1b: formatted like a chat (the current widget draws it), still no
+  // markdown tables, and plain text where a line says the screen shows it.
+  assert('  still no markdown tables (formatted like a chat since part 1b), and still no division named',
+    /No markdown tables/.test(S) && /use plain text and "- " bullets only/.test(S) && !/\b(turf|paving|kiewit|mansio|trucking|quarry)\b/i.test(S));
 }
 
 // ── R3. A round's plain reads run together ───────────────────────────────
@@ -1313,8 +1315,8 @@ console.log('\nRS1. a widget that does not claim ondemand is sent every read as 
   const rendersLine = (/var RENDERS = (\[[^\]]*\]);/.exec(widgetSrc) || [])[1] || '';
   assert('mathis.js claims ondemand in RENDERS, and RENDER_CAPS knows it',
     /'ondemand'/.test(rendersLine) && tools_.RENDER_CAPS.includes('ondemand'), rendersLine);
-  assert('  the console\'s claims stay within what the server reads (MAX_RENDERS 16)',
-    (() => { try { const n = eval(rendersLine).length + 10; return n <= 16; } catch (e) { return false; } })(), rendersLine);
+  assert('  the console\'s claims stay within what the server reads (MAX_RENDERS 20 since part 1b)',
+    (() => { try { const n = eval(rendersLine).length + 10; return n <= 20 && tools_.rendersFrom(eval(rendersLine)).length === eval(rendersLine).length; } catch (e) { return false; } })(), rendersLine);
 }
 
 // ── Summary ───────────────────────────────────────────────────────────────

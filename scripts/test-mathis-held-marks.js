@@ -546,6 +546,10 @@ const rowBy = (d, test) => d.rows.findIndex(test);
     for (const el of [...log.children]) if (el.querySelector(':scope > .mathis-acts')) el.remove();
     return log.innerHTML;
   };
+  // Part 1b: the answer's words are drawn (mathis.js mdDraw), so the one-line
+  // answer "Here it is." is a paragraph in a drawn answer; the figures under
+  // it are what the byte-for-byte checks below compare.
+  const wordsAsBefore = html => html.split('<div class="mathis-msg it mathis-md"><p>Here it is.</p></div>').join('<div class="mathis-msg it">Here it is.</div>');
   const cellTitles = tr => [...tr.querySelectorAll('td')].map(td => td.getAttribute('title'));
   const strip = d => { const { heldMarks, ...rest } = d; return rest; };
 
@@ -765,7 +769,7 @@ const rowBy = (d, test) => d.rows.findIndex(test);
       const was = aboveRow(await render(bare, { widget: BASE_WIDGET }));
       let same = true, where = '';
       for (const roles of [{ trucking: 'admin' }, { turf: 'level1', trucking: 'level1' }, { turf: 'sales', dust: 'sales' }]) {
-        const now = aboveRow(await render(bare, { roles }));
+        const now = wordsAsBefore(aboveRow(await render(bare, { roles })));
         if (now !== was) { same = false; where = J(roles) + ' differs at ' + [...now].findIndex((c, i) => c !== was[i]); break; }
       }
       assert(`${name}, without ${quarryCase(d) ? 'payHeld' : 'heldMarks'}: drawn byte for byte as the widget at ${BASE} draws it, as admin, level 1 or sales`, same, where);

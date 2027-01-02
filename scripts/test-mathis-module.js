@@ -340,6 +340,24 @@ console.log('\n══════════ reading one conversation ═══
   assert('  and nothing else is added beside the words',
     wm[1] && Object.keys(wm[1]).sort().join() === 'content,createdAt,id,role,turnNo', JSON.stringify(wm[1]));
 
+  // Part 1b: answers are stored as written, marks and all. The page that
+  // draws them asks with md=1 and gets them so; any other (a tab opened
+  // before it, m31 to m39) gets each answer as the plain words Copy gives,
+  // and its questions as typed.
+  const mdRows = [
+    { id: '502', role: 'assistant', content: '### Open jobs\n**3** jobs are open:\n\n- Sample Field Job A\n\n| Job | Tons |\n|---|---|\n| Sample Field Job A | 120 |',
+      created_at: '2026-12-10T09:01:00Z', turn_no: 1 },
+    { id: '501', role: 'user', content: 'How many **open** jobs?', created_at: '2026-12-10T09:00:00Z', turn_no: 1 },
+  ];
+  const oldTab = await call(handler, { query: { id: '12' }, db: { owned: true, messages: mdRows } });
+  const newTab = await call(handler, { query: { id: '12', md: '1' }, db: { owned: true, messages: mdRows } });
+  const om = (oldTab.body && oldTab.body.messages) || [], nm = (newTab.body && newTab.body.messages) || [];
+  assert('an older tab (no md=1) opening a conversation gets each answer as plain words, no #, * or |',
+    oldTab.statusCode === 200 && om[1] && om[1].content === 'Open jobs\n\n3 jobs are open:\n\n- Sample Field Job A\n\nJob · Tons\nSample Field Job A · 120', JSON.stringify(om[1]));
+  assert('  its questions as typed', om[0] && om[0].content === 'How many **open** jobs?', JSON.stringify(om[0]));
+  assert('  and the page that draws markdown (md=1) gets the answer as written',
+    newTab.statusCode === 200 && nm[1] && nm[1].content === mdRows[0].content && nm[0].content === mdRows[1].content, JSON.stringify(nm));
+
   const many = Array.from({ length: handler.MESSAGE_LIMIT }, (_, i) => ({ role: 'user', content: 'q' + i, created_at: null }));
   const longOne = await call(handler, { query: { id: '12' }, db: { owned: true, messages: many } });
   assert('  and true when the limit was reached, so the page can say so', longOne.body && longOne.body.olderNotShown === true);
@@ -507,6 +525,14 @@ console.log('\n══════════ sharing ════════�
       messages: [{ role: 'user', content: 'Sample shared question', createdAt: wordRows[0].created_at },
         { role: 'assistant', content: 'Sample shared answer', createdAt: wordRows[1].created_at }],
       cut: false, pinned: false, endId: 402, followUp: true }), JSON.stringify(one.body));
+  // Part 1b: a shared view the same way, plain words unless md=1.
+  const mdWords = wordRows.map((r, i) => (i === 1 ? Object.assign({}, r, { content: '**Sample** shared answer:\n\n- one' }) : r));
+  const sharedOld = await call(handler, { query: { shared: '40' }, db: { sharedKeys: keyRows, sharedWords: mdWords } });
+  const sharedNew = await call(handler, { query: { shared: '40', md: '1' }, db: { sharedKeys: keyRows, sharedWords: mdWords } });
+  assert('  a shared view opened by an older tab: plain words; with md=1: as written',
+    sharedOld.statusCode === 200 && sharedOld.body.messages[1].content === 'Sample shared answer:\n\n- one'
+      && sharedNew.body.messages[1].content === '**Sample** shared answer:\n\n- one', JSON.stringify([sharedOld.body.messages, sharedNew.body && sharedNew.body.messages]));
+  await call(handler, { query: { shared: '40' }, db: { sharedKeys: keyRows, sharedWords: wordRows } });
   const two = shareStatements().concat([none, none]);
   assert('  in two statements: keys, then words with the audience repeated',
     shareStatements().length === 2 && byAudience(two[0]) && byAudience(two[1]) && /m\.content/.test(two[1].text));
@@ -767,8 +793,9 @@ const offered = (i = 0) => ((modelCalls[i] && modelCalls[i].tools) || []).map(t 
   assert('  with no note telling the model it is missing',
     !/query_data is not available here/.test(JSON.stringify(modelCalls[0] && modelCalls[0].messages)));
 
-  // Past the cap on claims (16 since plan sets added the console's ninth), a claim is not read.
-  for (const junk of ['query', { 0: 'query' }, [{}], ['queryx'], ['query'.padEnd(40, ' ')], Array(16).fill('nope').concat('query'), null]) {
+  // Past the cap on claims (16 since plan sets added the console's ninth,
+  // 20 since part 1b's 'markdown'), a claim is not read.
+  for (const junk of ['query', { 0: 'query' }, [{}], ['queryx'], ['query'.padEnd(40, ' ')], Array(20).fill('nope').concat('query'), null]) {
     await askCall({ message: 'hello', division: 'paving', renders: junk });
     assert(`a renders of ${JSON.stringify(junk).slice(0, 40)} unlocks nothing`, !offered().includes('query_data'), offered().join());
   }
@@ -1681,8 +1708,9 @@ if (!JSDOM) {
   // ── reopening an earlier conversation
   items[1].querySelector('.t-open').click();
   await settle();
+  // md=1: the page draws an answer's markdown (part 1b).
   assert('opening an earlier conversation reads it from the endpoint',
-    p.calls.some(c => c.url === '/api/ai/mathis-module?id=42'));
+    p.calls.some(c => c.url === '/api/ai/mathis-module?id=42&md=1'));
   const mine = [...doc.querySelectorAll('.mathis-msg.me')];
   assert('  and replays its words as text',
     mine.length === 1 && mine[0].textContent === HOSTILE && !doc.querySelector('#mathis-log img') && !win.__pwned);
@@ -1749,7 +1777,7 @@ if (!JSDOM) {
   {
     const back = await boot({ storedThread: 42, threads: THREADS, messages: MESSAGES });
     assert('a reload picks up the conversation this tab was in',
-      back.calls.some(c => c.url === '/api/ai/mathis-module?id=42') && back.win.Mathis.threadId() === 42
+      back.calls.some(c => c.url === '/api/ai/mathis-module?id=42&md=1') && back.win.Mathis.threadId() === 42
         && back.doc.querySelector('.mathis-msg.me').textContent === HOSTILE);
     const stale = await boot({ storedThread: 99, threads: THREADS });
     assert('  and one deleted elsewhere is not reopened: the page starts afresh',

@@ -241,7 +241,8 @@ let oldApi = null, oldTools = null;
     // and stands where m15 said `Their permission level is ${authz.role}.`.
     ['\nmodule.exports = async (req, res) => {',
       nowPart(nowApi, /\nfunction levelLine\(authz, division, scope\) \{\n[\s\S]*?\n\}\n/, 'api/ai/mathis.js') + '\nmodule.exports = async (req, res) => {'],
-    ['`Their permission level is ${authz.role}.`', 'levelLine(authz, division, scope)'],
+    ['`Their permission level is ${authz.role}.`', 'levelLine(authz, division, scope),\n    workLine(division, scope),\n'
+      + "    (await firstConversation(sql, authz)) ? FIRST_CONVERSATION_LINE : '',\n    renders.includes('markdown') ? '' : PLAIN_TEXT_LINE"],
     // The model and its token cap (M1, the newer model) are every widget's alike.
     [m15Part(apiSrc, /const MODEL\s+= '[^']+';/, 'api/ai/mathis.js'), nowPart(nowApi, /const MODEL\s+= '[^']+';/, 'api/ai/mathis.js')],
     ['const MAX_TOKENS        = 8192;', nowPart(nowApi, /const MAX_TOKENS\s+= \d+;/, 'api/ai/mathis.js')],
@@ -263,6 +264,36 @@ let oldApi = null, oldTools = null;
     [m15Part(apiSrc, /\nThe user is shown a table built from each "answer" read under your reply[^\n]*/, 'api/ai/mathis.js'),
       nowPart(nowApi, /\nYour words are the answer: [^\n]*/, 'api/ai/mathis.js')],
     ['A lookup gets its line and its table.', 'A lookup gets its figure in a line or two.'],
+    // Answers and conversation like Claude (part 1b): the one cached prompt
+    // tells every widget alike how a greeting, a "that's wrong", writing help
+    // and general know-how go, rules 2 and 7 changed together, the
+    // clarifying question and the format rule; today's lines, read from
+    // today's file, stand where m15's do.
+    [m15Part(apiSrc, /\nA greeting, a thank-you, a "never mind"[^\n]*/, 'api/ai/mathis.js'),
+      nowPart(nowApi, /\nA greeting, a thank-you, a "never mind"[^\n]*/, 'api/ai/mathis.js')],
+    [m15Part(apiSrc, /\n\nBeing useful about the first three relaxes nothing below\.[^\n]*\n/, 'api/ai/mathis.js'),
+      nowPart(nowApi, /\n\nWhen someone says you are wrong[\s\S]*?\n\nGENERAL KNOW-HOW\n[\s\S]*?\n(?=\nTHE RULES THAT MATTER\n)/, 'api/ai/mathis.js')],
+    [m15Part(apiSrc, /\n2\. Never state a figure that is not in a digest you fetched[^\n]*/, 'api/ai/mathis.js'),
+      nowPart(nowApi, /\n2\. Never state a figure that is not in a digest you fetched[^\n]*/, 'api/ai/mathis.js')],
+    [m15Part(apiSrc, /\n7\. Do not go outside the digests you fetched[^\n]*/, 'api/ai/mathis.js'),
+      nowPart(nowApi, /\n7\. For anything about the company, do not go outside the digests[^\n]*/, 'api/ai/mathis.js')],
+    // The fetch line and rule 1 name the company's records (general
+    // know-how is for the questions that are not about them).
+    [m15Part(apiSrc, /\nAnything that turns on a number — fetch it\./, 'api/ai/mathis.js'),
+      nowPart(nowApi, /\nAnything about the company that turns on a number — fetch it\./, 'api/ai/mathis.js')],
+    [m15Part(apiSrc, /\n1\. ANSWER ONLY WHAT THE DIGEST COVERS\.[^\n]*/, 'api/ai/mathis.js'),
+      nowPart(nowApi, /\n1\. ANSWER ONLY WHAT THE DIGEST COVERS\. Every digest has a "covers" list saying what is actually in it\. If a question about the company's records [^\n]*/, 'api/ai/mathis.js')],
+    ['One short question, not a list,', 'One short question that names the likely choices, not a list,'],
+    [m15Part(apiSrc, /\nPlain text\. Line breaks and simple "- " bullets[^\n`]*/, 'api/ai/mathis.js'),
+      nowPart(nowApi, /\nFORMAT LIKE A CHAT\n[^\n`]*/, 'api/ai/mathis.js')],
+    // The question's own lines of part 1b, for every widget alike: the
+    // office's time beside its day, the work of the divisions held and the
+    // first conversation; and, for a widget that draws no markdown (every one
+    // of these), "this screen shows plain text". Today's helpers, read from
+    // today's file, go in above m15's handler.
+    ['\nmodule.exports = async (req, res) => {',
+      nowPart(nowApi, /\n\/\* ── Per-question lines of part 1b[\s\S]*?\nconst PLAIN_TEXT_LINE = [^\n]*\n/, 'api/ai/mathis.js') + '\nmodule.exports = async (req, res) => {'],
+    ["`Today is ${data_.engine.officeToday(new Date(clock.now()))} (the office's day, US Eastern time).`", 'officeDayLine(clock.now())'],
   ];
   const EVERY_WIDGET_TOOLS = [
     ["\n      + (catalog.some(d => d.key === 'documents')",
