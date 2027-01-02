@@ -174,9 +174,16 @@ RENDER_FOR_TOOL.propose_save_document = 'make';
 RENDER_FOR_TOOL.propose_tag_people = 'tags';
 RENDER_FOR_TOOL.propose_untag = 'tags';
 RENDER_CAPS.push('tags');
+// 'markdown' (m41, part 1b): the widget draws the answer's words (mathis.js
+// mdTree/mdDraw: bold, lists, small headings, never a link, a picture or a
+// table). It unlocks no tool: api/ai/mathis.js tells a request WITHOUT it,
+// per question, that its screen shows plain text, so a copy open from before
+// it keeps clean plain answers with no reload.
+RENDER_CAPS.push('markdown');
 // How many claims are read from a request's `renders` (the console sends
-// fifteen, the floating window ten or eight; one spare).
-const MAX_RENDERS = 16;
+// sixteen, the floating window eleven or nine; a few spare for the claims
+// the parts after 1b add).
+const MAX_RENDERS = 20;
 
 /* What a read is FOR, and whether the user is shown its rows.
  *

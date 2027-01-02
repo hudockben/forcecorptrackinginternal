@@ -1072,6 +1072,14 @@
     #mathis-module .mathis-embed { color: var(--text); }
     /* Your own question: a pale green bubble (it was lavender). */
     #mathis-module .mathis-msg.me { background: #e6f5eb; color: var(--text); }
+    /* An answer's drawn words (mathis.js mdDraw, m41): headings in the ink of
+       the page's titles, code and quotes on pale slate, fine rules. */
+    #mathis-module .mathis-md h3, #mathis-module .mathis-md h4 { color: #0e131a; }
+    #mathis-module .mathis-md code { background: #f1f4f7; color: #1f2933; }
+    #mathis-module .mathis-md pre { background: #f7f9fb; border-color: var(--border); }
+    #mathis-module .mathis-md pre code { background: none; }
+    #mathis-module .mathis-md blockquote { border-left-color: #d5dbe3; color: var(--muted); }
+    #mathis-module .mathis-md hr { border-top-color: #e5e9ee; }
     #mathis-module .mathis-hello h2 { color: #0e131a; letter-spacing: -0.015em; }
     #mathis-module .mathis-sug { color: #444d5a; }
     #mathis-module .mathis-sug:hover { color: #0e131a; background: #f7fafe; }
@@ -2103,7 +2111,7 @@
     // the conversation is on screen.
     function openThread(id, quiet) {
       if (!window.Mathis || window.Mathis.busy()) return Promise.resolve(false);
-      return moduleApi('?id=' + encodeURIComponent(id)).then(j => {
+      return moduleApi('?id=' + encodeURIComponent(id) + '&md=1').then(j => {
         const tid = j.thread.id;
         // Its sharing (where it is on): the turns this tab now has on screen,
         // and the share as the server has it. Without `turns` the server could
@@ -2393,7 +2401,7 @@
     function openSharedView(id) {
       const M = window.Mathis;
       if (!M || M.busy() || !shareOn) return Promise.resolve(false);
-      return moduleApi('?shared=' + encodeURIComponent(id)).then(j => {
+      return moduleApi('?shared=' + encodeURIComponent(id) + '&md=1').then(j => {
         sharedView = null;
         const ok = drawShared(id, j);
         if (ok) setHistory(false);
@@ -2419,7 +2427,7 @@
       const id = sharedView.id;
       if (!M.sharedId || M.sharedId() !== id) { sharedView = null; return; }
       if (sharedView.sig === 'gone' || M.busy()) return;
-      moduleApi('?shared=' + encodeURIComponent(id)).then(j => {
+      moduleApi('?shared=' + encodeURIComponent(id) + '&md=1').then(j => {
         if (sharedView && sharedView.id === id) drawShared(id, j);
       }).catch(err => {
         if (err && err.status === 404 && sharedView && sharedView.id === id) goneShared(id);
@@ -2439,7 +2447,7 @@
       if (!f || !M) return;
       if (M.threadId() !== f.thread || (M.sharedId && M.sharedId()) || typeof M.redrawSeed !== 'function') { followed = null; return; }
       if (M.busy()) return;
-      moduleApi('?shared=' + encodeURIComponent(f.origin)).then(j => {
+      moduleApi('?shared=' + encodeURIComponent(f.origin) + '&md=1').then(j => {
         if (followed !== f || M.threadId() !== f.thread) return;
         const view = sharedViewOf(f.origin, j || {});
         const now = view.messages.map(m => [m.role, m.content]);

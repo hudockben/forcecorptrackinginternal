@@ -69,6 +69,8 @@ const { neon } = require('@neondatabase/serverless');
 const { requireAuth, payrollAccess } = require('../lib/auth');
 const mathis = require('../lib/mathis-context');
 const tools_ = require('../lib/mathis-tools');
+// An answer as plain words, for a page that draws no markdown (part 1b).
+const md_    = require('../lib/mathis-md');
 const data   = require('../lib/mathis-data');
 // The turn ledger read back: an answer that drew on something the owner has
 // since lost is held back from them (sharing, PR 3).
@@ -152,6 +154,11 @@ function execMeans(authz, tier) {
   return pay
     ? 'everything, including job cost and profit; pay rates and labor cost where you also hold level 3 or admin in the division'
     : 'the roll-up and equipment, job cost and profit included — no pay rates or labor cost, which need level 3 or admin in the division';
+}
+
+/** Whether the asking page draws an answer's markdown (part 1b: md=1). */
+function drawsMarkdown(req) {
+  return Boolean(req.query && req.query.md === '1');
 }
 
 function threadIdFrom(req) {
@@ -968,7 +975,10 @@ module.exports = async (req, res) => {
       if (!v) return res.status(404).json({ error: NOT_AVAILABLE });
       return res.status(200).json(Object.assign({
         thread: { id: v.threadId, title: titleOf((v.messages.find(m => m.role === 'user') || {}).content), owner: v.owner, sharedAt: v.sharedAt },
-        messages: v.messages.map(m => ({ role: m.role, content: m.content, createdAt: m.createdAt })),
+        // Each answer as written for a page that draws markdown (md=1),
+        // else as plain words (part 1b).
+        messages: v.messages.map(m => ({ role: m.role,
+          content: m.role === 'user' || drawsMarkdown(req) ? m.content : md_.plainWords(m.content), createdAt: m.createdAt })),
         cut: v.cut,
         pinned: v.pinned,
         endId: v.endId,
@@ -1052,6 +1062,10 @@ module.exports = async (req, res) => {
       }
       const t = own[0];
       const window = msgs.slice().reverse();
+      // Part 1b: answers are stored as written, markdown and all. A page
+      // that draws it says so (md=1); any other (one opened before it) gets
+      // each answer as the plain words Copy gives (../lib/mathis-md.js).
+      const words = (role, text) => (role === 'user' || drawsMarkdown(req) ? text : md_.plainWords(text));
       return res.status(200).json(Object.assign({
         thread: { id: Number(t.id), division: t.division, createdAt: t.created_at, updatedAt: t.updated_at },
         // Each message's id and turn number (part 1a, additive: older pages
@@ -1060,7 +1074,7 @@ module.exports = async (req, res) => {
           ? { role: 'assistant', content: share.WITHHELD_TEXT, createdAt: m.created_at, withheld: true }
           : {
             role: m.role === 'user' ? 'user' : 'assistant',
-            content: String(m.content == null ? '' : m.content),
+            content: words(m.role, String(m.content == null ? '' : m.content)),
             createdAt: m.created_at,
           }, messageIds(m))).reverse(),
         olderNotShown: msgs.length >= MESSAGE_LIMIT,

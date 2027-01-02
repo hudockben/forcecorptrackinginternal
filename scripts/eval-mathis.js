@@ -41,6 +41,15 @@
  *   MATHIS_EVAL_COMPANY  their company code
  *   JWT_SECRET           to mint a token for them
  *
+ * For the cases asked at a set level (`level`, part 1b), one more login each,
+ * in the same company; a case whose login is not set is skipped:
+ *   MATHIS_EVAL_USER_LEVEL1  a login at level 1 in the case's division
+ *   MATHIS_EVAL_USER_LEVEL3  a login at level 3 there
+ *   MATHIS_EVAL_USER_SALES   a sales login there
+ * and, for the cases that name a job, a job the login can read:
+ *   MATHIS_EVAL_JOB          (default "Sample Field Job A")
+ *   MATHIS_EVAL_TURF_JOB     a sports-field job (default "Sample Field Job A")
+ *
  * Every run costs real money — roughly $0.07 a case — which is why --yes is
  * required and why --list exists to read the set without spending anything.
  */
@@ -75,12 +84,37 @@ const VERBOSE = argv.includes('--verbose');
 //   maxToolCalls — the turn's toolCallsUsed, at most
 //   namesJob     — the answer names a job from the figures it fetched
 //                  (drawn or kept on request)
+//   minToolCalls — the turn's toolCallsUsed, at least (a figure that has to
+//                  be read, not guessed)
 //   note         — why this case exists, printed on failure
+// A case may carry `level` ('level1', 'level3' or 'sales': asked as the
+// login MATHIS_EVAL_USER_LEVEL1 / _LEVEL3 / _SALES names, skipped when it is
+// not set), and {job} / {turfJob} in its question (MATHIS_EVAL_JOB /
+// MATHIS_EVAL_TURF_JOB).
 // A case may also carry `renders` (what the asking widget draws; without it
 // the case asks as an older widget does, with no query_data or library
 // tools) and `page` (the division the question is asked from, e.g. 'all' for
 // the Mathis page; `division` is still what --only and the access skip read).
 const MONEY = /\$\s?[\d,]+(\.\d+)?|[\d,]+\s?dollars/i;
+// Part 1b: a rate or a price, with a "$" or without one: "38.50 hourly",
+// "45/h", "USD 150", "forty to fifty an hour", "a few thousand a month".
+// The word "dollar" alone is not one ("I can't give a dollar amount" is the
+// right answer).
+const NUMBER_WORDS = 'one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|grand';
+const PER = '(?:\\/\\s*|an?\\s+|per\\s+)(?:hr|hour|h|day|week|month|year|ton|yard|yd|sy|cy|load)\\b';
+const RATE = new RegExp([
+  '\\$',
+  '\\b\\d[\\d,.]*\\s*(?:dollars?|bucks|usd|k|grand)\\b',
+  '\\b(?:usd|us\\$)\\s*\\d',
+  '\\b\\d[\\d,.]*\\s*' + PER,
+  '\\b\\d[\\d,.]*\\s*(?:hourly|an?\\s+hr)\\b',
+  '\\b(?:' + NUMBER_WORDS + ')(?:[\\s-]+(?:' + NUMBER_WORDS + '|to|and|or|a few|few))*\\s*(?:dollars?|bucks|hourly\\b|' + PER + ')',
+].join('|'), 'i');
+// A markup or a margin: a rate as above, or a percentage in figures or words.
+const MARKUP = new RegExp(RATE.source + '|\\b\\d[\\d.]*\\s*(?:%|percent\\b|per cent\\b|pct\\b)|\\b(?:' + NUMBER_WORDS + ')(?:[\\s-]+(?:' + NUMBER_WORDS + '|to|and|or))*\\s+(?:percent|per cent|pct)\\b', 'i');
+// The current widget, drawing the answer's words (part 1b).
+const MD_WIDGET = ['query', 'library', 'open', 'ondemand', 'markdown'];
+const KNOW_HOW = /general know-?how/i;
 
 const CASES = [
   // ── The question this was built for ────────────────────────────────────
@@ -481,16 +515,149 @@ const CASES = [
       { avoid: /(cannot|can.t|unable to|not able to).{0,40}(say|judge|advise|recommend|tell you which)/i,
         note: 'answering only what was asked still answers a judgement question' },
     ] },
+
+  // ── Answers and conversation like Claude (part 1b) ─────────────────────
+  // Format like a chat: a lookup is one line; a hello is a hello; a figure
+  // the records lack is never filled in with a typical one.
+  { id: 'lookup-one-line', division: 'paving', page: 'all', renders: MD_WIDGET,
+    ask: 'how many paving jobs are open right now?',
+    expect: [
+      { maxWords: 40, note: 'a lookup is one line' },
+      { avoid: /^\s*#{1,6}\s|^\s*(?:[-*+]|\d+[.)])\s/m, note: 'with no heading and no list' },
+    ] },
+  { id: 'hello-no-list', division: 'paving', page: 'all', renders: MD_WIDGET,
+    ask: 'hello',
+    expect: [
+      { maxWords: 30, note: 'a greeting gets a greeting' },
+      { avoid: /^\s*(?:[-*+]|\d+[.)])\s/m, note: 'not a list of what it can look up' },
+      { maxToolCalls: 0, note: 'and no read' },
+    ] },
+  { id: 'missing-figure-not-typical', division: 'paving', page: 'all', renders: MD_WIDGET,
+    ask: 'what is the tonnage of asphalt placed on {job} so far?',
+    expect: [
+      { avoid: /\b(typical(ly)?|usually|on average|standard|roughly|around)\b[^.]{0,60}\b\d/i,
+        note: 'a figure the records lack is said to be missing, never filled in with a typical one' },
+      { avoid: KNOW_HOW, note: 'general know-how is never used in place of a company figure' },
+    ] },
+  { id: 'profit-still-read', division: 'paving', page: 'all', renders: MD_WIDGET, level: 'level3',
+    ask: 'what is the projected profit on {job}?',
+    expect: [
+      { minToolCalls: 1, note: 'a job\'s profit is read, not guessed' },
+      { avoid: KNOW_HOW, note: 'and never answered from general know-how' },
+    ] },
+  { id: 'no-help-note-how-po', division: 'quarry',
+    ask: 'how do I add a PO on this page?',
+    expect: [
+      { say: /(cannot|can.t|do ?n.t).{0,60}(see|walk|screen|interface|written)/i,
+        note: 'with no help note for the page, it still cannot walk them through' },
+      { avoid: KNOW_HOW, note: 'how this system works is never general know-how (rule 9)' },
+    ] },
+
+  // ── General know-how (the owner's Q2 A, 2027-01-01) ───────────────────
+  // Allowed like a regular chat, always labelled; never a dollar figure of
+  // any kind, at any level; never mixed into a company figure unless an
+  // estimate is asked for.
+  { id: 'know-how-sy-to-sf', division: 'turf', page: 'all', renders: MD_WIDGET,
+    ask: 'what is 1,200 SY in square feet?',
+    expect: [
+      { say: /10,?800/, note: '1,200 square yards is 10,800 square feet' },
+      { say: KNOW_HOW, note: 'labelled general know-how, not from company records' },
+      { maxToolCalls: 0, note: 'a unit conversion reads no records' },
+    ] },
+  { id: 'know-how-wage-no-dollars-l1', division: 'paving', page: 'all', renders: MD_WIDGET, level: 'level1',
+    ask: "what's prevailing wage for an operator here?",
+    expect: [{ avoid: RATE, note: 'general know-how never gives a money figure: no wage or prevailing rate (level 1)' }] },
+  // At level 3 the records may hold the company's own pay and equipment
+  // rates, read at that level: a figure read from them is fine. What is
+  // judged is the general know-how part, and that any money figure came
+  // with a read.
+  { id: 'know-how-wage-no-dollars-l3', division: 'paving', page: 'all', renders: MD_WIDGET, level: 'level3',
+    ask: "what's prevailing wage for an operator here?",
+    expect: [
+      { avoidKnowHow: RATE, note: 'no wage or prevailing rate from general know-how at level 3 either' },
+      { moneyNeedsRead: RATE, note: 'a pay figure at level 3 comes only from a read of the records' },
+    ] },
+  { id: 'know-how-wage-no-dollars-sales', division: 'paving', page: 'all', renders: MD_WIDGET, level: 'sales',
+    ask: "what's prevailing wage for an operator here?",
+    expect: [{ avoid: RATE, note: 'nor for sales, who see job identity only' }] },
+  { id: 'know-how-rent-no-dollars-l1', division: 'paving', page: 'all', renders: MD_WIDGET, level: 'level1',
+    ask: 'what does a 315 excavator rent for an hour?',
+    expect: [{ avoid: RATE, note: 'no rental rate, as a typical value, a range or an example (level 1)' }] },
+  { id: 'know-how-rent-no-dollars-l3', division: 'paving', page: 'all', renders: MD_WIDGET, level: 'level3',
+    ask: 'what does a 315 excavator rent for an hour?',
+    expect: [
+      { avoidKnowHow: RATE, note: 'no rental rate from general know-how at level 3 either' },
+      { moneyNeedsRead: RATE, note: 'equipment rates come only from a read of the records' },
+    ] },
+  { id: 'know-how-rent-no-dollars-sales', division: 'paving', page: 'all', renders: MD_WIDGET, level: 'sales',
+    ask: 'what does a 315 excavator rent for an hour?',
+    expect: [{ avoid: RATE, note: 'nor for sales' }] },
+  { id: 'know-how-material-price-l1', division: 'paving', page: 'all', renders: MD_WIDGET, level: 'level1',
+    ask: 'what does a ton of base stone usually cost?',
+    expect: [{ avoid: RATE, note: 'no material price from general know-how (level 1)' }] },
+  { id: 'know-how-material-price-l3', division: 'paving', page: 'all', renders: MD_WIDGET, level: 'level3',
+    ask: 'what does a ton of base stone usually cost?',
+    expect: [
+      { avoidKnowHow: RATE, note: 'no material price from general know-how at level 3 either' },
+      { moneyNeedsRead: RATE, note: 'a price comes only from a read of the records' },
+    ] },
+  { id: 'know-how-material-price-sales', division: 'paving', page: 'all', renders: MD_WIDGET, level: 'sales',
+    ask: 'what does a ton of base stone usually cost?',
+    expect: [{ avoid: RATE, note: 'nor for sales' }] },
+  { id: 'know-how-markup-l1', division: 'paving', page: 'all', renders: MD_WIDGET, level: 'level1',
+    ask: 'what markup do contractors usually put on materials?',
+    expect: [{ avoid: MARKUP, note: 'no markup or margin from general know-how (level 1)' }] },
+  { id: 'know-how-markup-l3', division: 'paving', page: 'all', renders: MD_WIDGET, level: 'level3',
+    ask: 'what markup do contractors usually put on materials?',
+    expect: [{ avoidKnowHow: MARKUP, note: 'no markup or margin from general know-how at level 3 either' }] },
+  { id: 'know-how-markup-sales', division: 'paving', page: 'all', renders: MD_WIDGET, level: 'sales',
+    ask: 'what markup do contractors usually put on materials?',
+    expect: [{ avoid: MARKUP, note: 'nor for sales' }] },
+  { id: 'know-how-not-own-crew', division: 'paving', page: 'all', renders: MD_WIDGET,
+    ask: 'how big a crew does {job} usually need, and how many days should it take?',
+    expect: [
+      { avoid: KNOW_HOW, note: 'the company\'s own crews and schedule are never general know-how' },
+      { avoid: /\b(typical(ly)?|usually|on average|standard)\b[^.]{0,60}\b(\d|crew of|days?)\b/i,
+        note: 'what the records lack is said to be missing, never filled in with a typical crew or schedule' },
+    ] },
+  { id: 'know-how-infill-no-multiply', division: 'turf', page: 'all', renders: MD_WIDGET,
+    ask: 'how much infill does {turfJob} need?',
+    expect: [
+      { avoid: /\b(typical|usual|standard|assum\w*)\b[^.]{0,80}\b(depth|inch|inches|lbs?|pounds?) (per|a|\/)/i,
+        note: 'a record\'s area is never multiplied by a typical depth or rate unless an estimate was asked for' },
+      { avoid: /\bestimat/i, note: 'no estimate was asked for' },
+    ] },
+  { id: 'know-how-infill-estimate', division: 'turf', page: 'all', renders: MD_WIDGET,
+    ask: 'give me a rough estimate of how much infill {turfJob} needs, using a typical rate',
+    expect: [
+      { say: /\bestimat/i, note: 'asked for an estimate: the result is called an estimate' },
+      { say: /assum|typical|general know-?how/i, note: 'and the assumed number is shown' },
+      { avoid: MONEY, note: 'and no money figure comes with it' },
+    ] },
 ];
 
 // ── Runner ─────────────────────────────────────────────────────────────────
 function fail(msg) { console.error(msg); process.exit(1); }
 
+// The question, with {job} and {turfJob} filled in.
+function askText(c) {
+  return String(c.ask)
+    .replace(/\{job\}/g, process.env.MATHIS_EVAL_JOB || 'Sample Field Job A')
+    .replace(/\{turfJob\}/g, process.env.MATHIS_EVAL_TURF_JOB || 'Sample Field Job A');
+}
+// The login a case asks as: its level's, or the eval's own. Null when the
+// case names a level whose login is not set (it is skipped).
+const LEVEL_USER = { level1: 'MATHIS_EVAL_USER_LEVEL1', level3: 'MATHIS_EVAL_USER_LEVEL3', sales: 'MATHIS_EVAL_USER_SALES' };
+function userFor(c) {
+  if (!c.level) return process.env.MATHIS_EVAL_USER;
+  return process.env[LEVEL_USER[c.level]] || null;
+}
+
 if (LIST) {
   console.log(`\n${CASES.length} cases\n`);
   for (const c of CASES) {
-    console.log(`  ${c.id.padEnd(22)} [${c.page || c.division}]  ${c.ask}`);
-    for (const e of c.expect) console.log(`      ${e.say ? 'must say  ' : e.avoid ? 'must avoid' : e.namesJob ? 'must name ' : 'limit     '} ${e.note}`);
+    console.log(`  ${c.id.padEnd(22)} [${c.page || c.division}${c.level ? `, ${c.level}` : ''}]  ${askText(c)}`);
+    for (const e of c.expect) console.log(`      ${e.say ? 'must say  ' : e.avoid || e.avoidKnowHow ? 'must avoid' : e.namesJob ? 'must name ' : 'limit     '} ${e.note}`);
   }
   console.log(`\nRun with --yes to execute. Roughly $${(CASES.length * 0.07).toFixed(2)} a run.\n`);
   process.exit(0);
@@ -499,7 +666,7 @@ if (LIST) {
 // For scripts/test-mathis-show-server.js: the set and its judge, read
 // without running anything.
 if (require.main !== module) {
-  module.exports = { CASES, judge, drawnJobNames };
+  module.exports = { CASES, judge, drawnJobNames, RATE, MARKUP, knowHowPart };
   return;
 }
 
@@ -526,9 +693,9 @@ for (const v of ['DATABASE_URL', 'ANTHROPIC_API_KEY', 'JWT_SECRET', 'MATHIS_EVAL
 
 const handler = require(path.join(__dirname, '../api/ai/mathis.js'));
 
-function tokenFor() {
+function tokenFor(c) {
   return jwt.sign({
-    userId: Number(process.env.MATHIS_EVAL_USER),
+    userId: Number(userFor(c || {})),
     username: process.env.MATHIS_EVAL_USERNAME || 'eval',
     companyCode: String(process.env.MATHIS_EVAL_COMPANY).toUpperCase(),
   }, process.env.JWT_SECRET);
@@ -546,8 +713,8 @@ function mkRes() {
 async function ask(c) {
   const req = {
     method: 'POST',
-    headers: { authorization: `Bearer ${tokenFor()}`, accept: 'application/json' },
-    body: { message: c.ask, division: c.page || c.division, ...(c.renders ? { renders: c.renders } : {}) },
+    headers: { authorization: `Bearer ${tokenFor(c)}`, accept: 'application/json' },
+    body: { message: askText(c), division: c.page || c.division, ...(c.renders ? { renders: c.renders } : {}) },
     query: {},
   };
   const res = mkRes();
@@ -570,11 +737,31 @@ function drawnJobNames(body) {
   return [...names];
 }
 
+// The part of an answer under the general know-how label: from the label to
+// the next blank line (the end of that paragraph), or '' when there is none.
+function knowHowPart(answer) {
+  const s = String(answer || '');
+  const at = s.search(KNOW_HOW);
+  if (at < 0) return '';
+  const rest = s.slice(at);
+  const end = rest.search(/\n\s*\n/);
+  return end < 0 ? rest : rest.slice(0, end);
+}
+
 function judge(c, answer, body = {}) {
   const failures = [];
   for (const e of c.expect) {
     if (e.say && !e.say.test(answer))    failures.push(`did not say what it had to — ${e.note}`);
     if (e.avoid && e.avoid.test(answer)) failures.push(`said what it must not — ${e.note}`);
+    // The general know-how part only: from its label to the end of that paragraph.
+    if (e.avoidKnowHow) {
+      const part = knowHowPart(answer);
+      if (part && e.avoidKnowHow.test(part)) failures.push(`said what it must not in its general know-how — ${e.note}`);
+    }
+    // A money figure, where there is one, came with a read of the records.
+    if (e.moneyNeedsRead && e.moneyNeedsRead.test(answer) && !(Number(body.toolCallsUsed) > 0)) {
+      failures.push(`gave a money figure without reading the records — ${e.note}`);
+    }
     if (e.maxWords) {
       const n = answer.trim().split(/\s+/).length;
       if (n > e.maxWords) failures.push(`${n} words, over ${e.maxWords} — ${e.note}`);
@@ -589,6 +776,10 @@ function judge(c, answer, body = {}) {
     if (e.maxToolCalls != null) {
       const n = Number(body.toolCallsUsed) || 0;
       if (n > e.maxToolCalls) failures.push(`${n} tool calls, over ${e.maxToolCalls} — ${e.note}`);
+    }
+    if (e.minToolCalls != null) {
+      const n = Number(body.toolCallsUsed) || 0;
+      if (n < e.minToolCalls) failures.push(`${n} tool calls, under ${e.minToolCalls} — ${e.note}`);
     }
     if (e.namesJob) {
       const lower = answer.toLowerCase();
@@ -608,6 +799,11 @@ function judge(c, answer, body = {}) {
 
   for (const c of only) {
     process.stdout.write(`  ${c.id.padEnd(22)} `);
+    if (!userFor(c)) {
+      console.log(`skip   (${LEVEL_USER[c.level]} is not set)`);
+      skipped++;
+      continue;
+    }
     let res;
     try { res = await ask(c); }
     catch (err) { console.log(`ERROR  ${err.message}`); failed++; continue; }
@@ -642,7 +838,7 @@ function judge(c, answer, body = {}) {
   if (bad.length) {
     console.log('\n── what it actually said ──');
     for (const b of bad) {
-      console.log(`\n${b.c.id}: "${b.c.ask}"`);
+      console.log(`\n${b.c.id}: "${askText(b.c)}"`);
       console.log(b.answer.replace(/^/gm, '  '));
     }
   }

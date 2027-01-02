@@ -246,6 +246,23 @@
     '.mathis-msg.me{align-self:flex-end;background:var(--green,#22c55e);color:#08130c;padding:7px 11px;border-radius:12px 12px 3px 12px;max-width:85%}',
     '.mathis-msg.it{white-space:pre-wrap}',
     '.mathis-msg.err{color:var(--red,#ef4444)}',
+    // An answer's words, drawn (part 1b, mdDraw): quiet, like a chat. Small
+    // headings, tight lists, code and quotes in the panel's own colours.
+    '.mathis-msg.it.mathis-md{white-space:normal;overflow-wrap:anywhere}',
+    '.mathis-md p{margin:0 0 .65em}',
+    '.mathis-md h3,.mathis-md h4{margin:.9em 0 .35em;font-weight:600;line-height:1.35}',
+    '.mathis-md h3{font-size:1.06em}.mathis-md h4{font-size:1em}',
+    '.mathis-md ul,.mathis-md ol{margin:.15em 0 .65em;padding-left:1.35em}.mathis-md ol{padding-left:1.8em}',
+    // A list numbered with three digits or more (job numbers, years): the numbers inside, never clipped.
+    '.mathis-md ol.mathis-ol-wide{padding-left:0;list-style-position:inside}',
+    '.mathis-md li{margin:.18em 0}.mathis-md li>ul,.mathis-md li>ol{margin:.15em 0}',
+    '.mathis-md strong{font-weight:600}',
+    '.mathis-md blockquote{margin:.4em 0 .65em;padding:1px 0 1px .8em;border-left:3px solid var(--border,#2a2a35);color:var(--muted,#8b8b9a)}',
+    '.mathis-md code{font:.9em/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;background:rgba(255,255,255,.07);padding:1px 4px;border-radius:4px}',
+    '.mathis-md pre{margin:.4em 0 .65em;padding:8px 10px;border-radius:6px;background:var(--bg,#0a0a0f);border:1px solid var(--border,#2a2a35);white-space:pre-wrap;overflow-wrap:anywhere;overflow-x:auto}',
+    '.mathis-md pre code{background:none;padding:0}',
+    '.mathis-md hr{border:none;border-top:1px solid var(--border,#2a2a35);margin:.8em 0}',
+    '.mathis-md>:first-child{margin-top:0}.mathis-md>:last-child{margin-bottom:0}',
     '.mathis-note{font-size:11px;color:var(--muted,#8b8b9a)}',
     '.mathis-tbl{width:100%;border-collapse:collapse;margin-top:9px;font-size:11.5px}',
     '.mathis-tbl th{text-align:left;font-weight:600;color:var(--muted,#8b8b9a);padding:3px 6px 5px 0;border-bottom:1px solid var(--border,#2a2a35);white-space:nowrap}',
@@ -2780,8 +2797,9 @@
       },
       /* Replays an earlier conversation's words. Only words: the server keeps
        * the text of each turn and never its tables, because a table from last
-       * Tuesday shown as if it were today's is a wrong figure. Rendered with
-       * textContent, like every other reply.
+       * Tuesday shown as if it were today's is a wrong figure. Each answer
+       * is drawn as a live one is (drawAnswer: the fixed tags of mdTree,
+       * never innerHTML), each question as the text it was.
        *
        * opts (m24, the Mathis page, only for a conversation of its own that
        * is shared and has more since): { dividerAt, beforeWindow,
@@ -2914,6 +2932,9 @@
       if (m && typeof m.content === 'string') {
         var mine = m.role === 'user';
         var el = line(mine ? 'me' : 'it', m.content);
+        // An answer is drawn as the live one was (part 1b); a question is
+        // the person's own words, as typed.
+        if (!mine) drawAnswer(el, m.content);
         var mid = posInt(m.id), tno = posInt(m.turnNo);
         if (mid) el.setAttribute('data-message-id', String(mid));
         if (tno) el.setAttribute('data-turn-no', String(tno));
@@ -3003,11 +3024,14 @@
     var fallBack = function () {
       if (!stillHere()) return;
       at.className = 'mathis-msg it mathis-note';
-      at.textContent = 'Picking up where we left off \u2014 I still have the earlier questions in mind.';
+      // The server replays a conversation's last 20 messages (its last 10
+      // questions and answers), so that is what is still in mind.
+      at.textContent = 'Picking up where we left off \u2014 I still have this chat\u2019s last 10 questions in mind.';
     };
     var p;
     try {
-      p = fetch('/api/ai/mathis-module?id=' + encodeURIComponent(id), { headers: { Authorization: 'Bearer ' + token() } });
+      // md=1: this widget draws an answer's markdown (part 1b).
+      p = fetch('/api/ai/mathis-module?id=' + encodeURIComponent(id) + '&md=1', { headers: { Authorization: 'Bearer ' + token() } });
     } catch (e) { p = Promise.reject(e); }
     p.then(function (r) {
       return r.json().catch(function () { return null; }).then(function (j) { return { status: r.status, body: j }; });
@@ -3042,7 +3066,8 @@
     if (view.header) line('mathis-msg it mathis-note mathis-shared-head', String(view.header));
     (Array.isArray(view.messages) ? view.messages : []).forEach(function (m) {
       if (!m || typeof m.content !== 'string') return;
-      line('mathis-msg ' + (m.role === 'user' ? 'me' : 'it'), m.content);
+      var el = line('mathis-msg ' + (m.role === 'user' ? 'me' : 'it'), m.content);
+      if (m.role !== 'user') drawAnswer(el, m.content);
     });
     if (view.truncated) line('mathis-msg it mathis-note mathis-shared-cut', 'Only the first 200 questions and answers are shown here.');
     if (view.cut) {
@@ -3943,6 +3968,525 @@
     });
   }
 
+  /* ── Drawn answers (m41, part 1b) ── MD RENDER begin ──────────────────
+   * An answer's words are drawn the way a chat draws them: short
+   * paragraphs, bold for the one thing that matters, "- " and "1." lists,
+   * small headings on a long answer, a quote, a bit of code. The live
+   * answer (redrawn whole as its pieces arrive, readStream), an answer of
+   * a conversation opened again, a shared view and Copy all come through
+   * here, so the same words look the same everywhere.
+   *
+   * The one place the model's words become page elements, so it is kept
+   * small and closed:
+   *   - mdTree(text) turns the words into a tree of a FIXED list of tags
+   *     (MD_TAGS: p, h3, h4, strong, em, ul, ol, li, blockquote, code, pre,
+   *     hr, br) and text. Nothing else can come out of it.
+   *   - mdDraw(tree, el) builds the page from that tree with createElement
+   *     and createTextNode only. The words never go through innerHTML, and
+   *     a tag not on the list is drawn as its text.
+   *   - No links and no pictures: [text](address) is drawn as its text,
+   *     ![words](address) as its words, a bare address as plain text. A link
+   *     or a picture is how words planted in a document send data out.
+   *   - A markdown table in the words (| a | b | with its |---| row) is
+   *     drawn as plain lines, the pipes and dash rows taken out: a table is
+   *     drawn only from what Mathis read, and only when it was asked for.
+   *   - Anything that looks like an HTML tag is its own text.
+   *   - A half-finished **, * or ` (the answer still arriving) shows as
+   *     typed until it closes.
+   *   - A numbered line keeps its own number; the only attributes ever set
+   *     are digits (ol start, li value) and one fixed class.
+   *   - Every step is one pass over the words: no run of spaces or marks
+   *     makes an answer slow to draw or copy.
+   * mdPlain(text) is the same words as plain text, for Copy, and for a page
+   * that draws no markdown (the server's copy, api/lib/mathis-md.js). */
+  /* ── MD WORDS begin ── api/lib/mathis-md.js holds these same lines, byte
+   * for byte (scripts/test-mathis-render.js checks), so the server gives a
+   * page that draws no markdown the same plain words Copy gives here. ───── */
+  var MD_TAGS = { p: 1, h3: 1, h4: 1, strong: 1, em: 1, ul: 1, ol: 1, li: 1, blockquote: 1, code: 1, pre: 1, hr: 1, br: 1 };
+  var MD_MAX = 60000;                  // characters drawn as markdown; anything past it is one plain paragraph
+  var MD_LINE_MAX = 8000;              // a line longer than this is drawn as its text
+  var MD_DEPTH = 6;                    // quotes and lists inside each other, and bold inside italic, at most
+  // Every ASCII punctuation mark may be escaped with a backslash: "\$41,250" is "$41,250".
+  var MD_PUNCT = '!"#$%&\'()*+,-./:;<=>?@[\\]^_`{|}~';
+  var MD_MARKS = '\\`![*_';              // the characters that can start something inline
+  var MD_FENCE = /^ {0,3}(`{3,}|~{3,})/;
+  var MD_RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+  // A list item has words after its marker: "41." alone (an answer still
+  // arriving, "41.5 tons" a moment later) is words, not an empty list.
+  var MD_ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+(\S.*)$/;
+  var MD_QUOTE = /^ {0,3}> ?(.*)$/;
+  // Marks that turn a figure around on screen ("\u202E$41,250" would show
+  // as "052,14$"): taken out of the words before anything is drawn.
+  var MD_BIDI = /[\u202A-\u202E\u2066-\u2069]/g;
+  var MD_OWN = Object.prototype.hasOwnProperty;
+
+  function mdTree(text) {
+    var s = String(text == null ? '' : text).replace(/\r\n?/g, '\n').replace(MD_BIDI, '');
+    var rest = '';
+    if (s.length > MD_MAX) { rest = s.slice(MD_MAX); s = s.slice(0, MD_MAX); }
+    var out = mdBlocks(s.split('\n'), 0);
+    if (rest) out.push({ t: 'p', c: [{ t: 'text', v: rest }] });
+    return out;
+  }
+  /* The ends of a line trimmed in one pass each, never by a regular
+   * expression that tries every start in a long run of spaces. */
+  function mdTrimEnd(s) {
+    var e = s.length;
+    while (e > 0 && /\s/.test(s.charAt(e - 1))) e--;
+    return e === s.length ? s : s.slice(0, e);
+  }
+  function mdTrim(s) { return String(s).trim(); }
+  function mdIndent(s) {
+    var n = 0;
+    for (var i = 0; i < s.length; i++) {
+      if (s.charAt(i) === ' ') n++;
+      else if (s.charAt(i) === '\t') n += 4 - (n % 4);
+      else break;
+    }
+    return n;
+  }
+  function mdBlank(s) { return !/\S/.test(s); }
+  /* "# Words" (up to six #, then a space): { level, words }, or null. Read
+   * in one pass: closing #'s after a space are taken off, as markdown does. */
+  function mdHead(l) {
+    var i = 0;
+    while (i < 3 && l.charAt(i) === ' ') i++;
+    var h = 0;
+    while (l.charAt(i + h) === '#') h++;
+    if (h < 1 || h > 6) return null;
+    var j = i + h;
+    var c = l.charAt(j);
+    if (c !== ' ' && c !== '\t') return null;
+    while (l.charAt(j) === ' ' || l.charAt(j) === '\t') j++;
+    var e = l.length;
+    while (e > j && (l.charAt(e - 1) === ' ' || l.charAt(e - 1) === '\t')) e--;
+    var k = e;
+    while (k > j && l.charAt(k - 1) === '#') k--;
+    if (k < e && k > j && (l.charAt(k - 1) === ' ' || l.charAt(k - 1) === '\t')) {
+      e = k;
+      while (e > j && (l.charAt(e - 1) === ' ' || l.charAt(e - 1) === '\t')) e--;
+    }
+    return { level: h, words: l.slice(j, e) };
+  }
+  /* An unescaped | in the line. */
+  function mdHasPipe(s) {
+    for (var i = 0; i < s.length; i++) {
+      if (s.charAt(i) === '\\') { i++; continue; }
+      if (s.charAt(i) === '|') return true;
+    }
+    return false;
+  }
+  /* A table's |---| row: pipes, dashes, colons and spaces only. */
+  function mdIsSep(l) {
+    return /^[ \t|:\-]+$/.test(l) && l.indexOf('-') >= 0 && l.indexOf('|') >= 0;
+  }
+  /* The lines looked at once, so that finding a table is not a search
+   * from every line: where each run of lines with a pipe ends, and how many
+   * |---| rows and lines not starting with a pipe come before each line. */
+  function mdScan(lines) {
+    var n = lines.length, pipe = [], end = [], sep = [0], odd = [0];
+    for (var k = 0; k < n; k++) {
+      var l = lines[k];
+      pipe[k] = !mdBlank(l) && mdHasPipe(l) && !MD_FENCE.test(l);
+      sep[k + 1] = sep[k] + (pipe[k] && mdIsSep(l) ? 1 : 0);
+      odd[k + 1] = odd[k] + (pipe[k] && l.replace(/^\s+/, '').charAt(0) !== '|' ? 1 : 0);
+    }
+    for (var b = n - 1; b >= 0; b--) end[b] = pipe[b] ? (b + 1 < n && pipe[b + 1] ? end[b + 1] : b + 1) : b;
+    return { lines: lines, end: end, sep: sep, odd: odd };
+  }
+  /* The run of lines from i that is a markdown table, or 0: lines with a
+   * pipe in them, one after another, where one is a |---| row or every one
+   * starts with a pipe. */
+  function mdTableRun(sc, i) {
+    var j = sc.end[i];
+    if (!(j > i)) return 0;
+    return sc.sep[j] - sc.sep[i] > 0 || sc.odd[j] - sc.odd[i] === 0 ? j - i : 0;
+  }
+  /* One row of a table as a plain line: its cells, pipes taken out. An
+   * empty cell keeps its place as a dash, so the figure after it stays
+   * under its own heading; only the empty ends the outer pipes make go. */
+  function mdCells(line) {
+    var cells = [], cur = '';
+    var s = mdTrim(line);
+    for (var i = 0; i < s.length; i++) {
+      var ch = s.charAt(i);
+      if (ch === '\\' && s.charAt(i + 1) === '|') { cur += '|'; i++; continue; }
+      if (ch === '|') { cells.push(cur); cur = ''; continue; }
+      cur += ch;
+    }
+    cells.push(cur);
+    if (cells.length > 1 && s.charAt(0) === '|' && !mdTrim(cells[0])) cells.shift();
+    if (cells.length > 1 && s.charAt(s.length - 1) === '|' && s.charAt(s.length - 2) !== '\\' && !mdTrim(cells[cells.length - 1])) cells.pop();
+    var out = [], any = false;
+    for (var k = 0; k < cells.length; k++) {
+      var c = mdTrim(cells[k]);
+      if (c) any = true;
+      out.push(c || '\u2014');
+    }
+    return any ? out.join(' \u00b7 ') : '';
+  }
+  /* A line that starts a block of its own (ends a paragraph). Inside a
+   * paragraph a numbered line starts a list only at 1, as markdown has it,
+   * so "2025. 41,250 tons" under a line of words stays words. */
+  function mdStarts(sc, i, inPara) {
+    var l = sc.lines[i];
+    if (MD_FENCE.test(l) || mdHead(l) || MD_RULE.test(l) || MD_QUOTE.test(l) || mdTableRun(sc, i) > 0) return true;
+    var m = MD_ITEM.exec(l);
+    return Boolean(m) && !(inPara && /^\d/.test(m[2]) && parseInt(m[2], 10) !== 1);
+  }
+  /* Inline words of several lines, one line under another. */
+  function mdLinesInline(ls, depth) {
+    var c = [];
+    for (var k = 0; k < ls.length; k++) {
+      if (k) c.push({ t: 'br' });
+      c.push.apply(c, mdInline(mdTrim(ls[k]), depth));
+    }
+    return c;
+  }
+
+  function mdBlocks(lines, depth) {
+    var out = [];
+    var sc = mdScan(lines);
+    var i = 0;
+    while (i < lines.length) {
+      var l = lines[i];
+      if (mdBlank(l)) { i++; continue; }
+      var m = MD_FENCE.exec(l);
+      if (m) {
+        var fence = m[1], body = [];
+        i++;
+        while (i < lines.length) {
+          var f = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(lines[i]);
+          if (f && f[1].charAt(0) === fence.charAt(0) && f[1].length >= fence.length) { i++; break; }
+          body.push(lines[i]);
+          i++;
+        }
+        out.push({ t: 'pre', c: [{ t: 'code', v: body.join('\n') }] });
+        continue;
+      }
+      var hd = mdHead(l);
+      if (hd) {
+        out.push({ t: hd.level <= 2 ? 'h3' : 'h4', c: mdInline(hd.words, depth) });
+        i++;
+        continue;
+      }
+      var run = mdTableRun(sc, i);
+      if (run) {
+        var rows = [];
+        for (var r = i; r < i + run; r++) {
+          if (mdIsSep(lines[r])) continue;
+          var row = mdCells(lines[r]);
+          if (row) rows.push(row);
+        }
+        if (rows.length) out.push({ t: 'p', c: mdLinesInline(rows, depth) });
+        i += run;
+        continue;
+      }
+      if (MD_RULE.test(l)) { out.push({ t: 'hr' }); i++; continue; }
+      if (MD_QUOTE.test(l)) {
+        var q = [];
+        while (i < lines.length && MD_QUOTE.test(lines[i])) { q.push(MD_QUOTE.exec(lines[i])[1]); i++; }
+        out.push({ t: 'blockquote', c: depth < MD_DEPTH ? mdBlocks(q, depth + 1) : [{ t: 'p', c: mdLinesInline(q, depth) }] });
+        continue;
+      }
+      if (MD_ITEM.test(l)) {
+        i = mdList(sc, i, depth, out);
+        continue;
+      }
+      var para = [l];
+      i++;
+      while (i < lines.length && !mdBlank(lines[i]) && !mdStarts(sc, i, true)) { para.push(lines[i]); i++; }
+      out.push({ t: 'p', c: mdLinesInline(para, depth) });
+    }
+    return out;
+  }
+
+  /* A list from line i, with lists inside it by how far each item is
+   * indented; returns the line after it. A line under an item that is not
+   * an item itself continues that item, as the next line of it. A numbered
+   * item keeps its own number (n): "1042." and "1187." are never drawn or
+   * copied as 1042 and 1043. */
+  function mdList(sc, i, depth, out) {
+    var lines = sc.lines;
+    var stack = [];                    // { indent, node }
+    var lastLi = null;
+    function newList(kind, num) {
+      var node = { t: kind, c: [] };
+      if (kind === 'ol' && num > 1) node.start = num;
+      return node;
+    }
+    while (i < lines.length) {
+      var l = lines[i];
+      if (mdBlank(l)) {
+        // A blank line ends the list unless the next line carries it on.
+        var j = i + 1;
+        while (j < lines.length && mdBlank(lines[j])) j++;
+        if (j < lines.length && (MD_ITEM.test(lines[j]) || (lastLi && mdIndent(lines[j]) >= 2)) && !MD_FENCE.test(lines[j])) { i = j; continue; }
+        break;
+      }
+      var m = MD_ITEM.exec(l);
+      if (m && !MD_RULE.test(l)) {
+        var ind = mdIndent(m[1]);
+        var kind = /^\d/.test(m[2]) ? 'ol' : 'ul';
+        var num = kind === 'ol' ? parseInt(m[2], 10) : 0;
+        while (stack.length && stack[stack.length - 1].indent > ind) stack.pop();
+        var top = stack.length ? stack[stack.length - 1] : null;
+        if (top && top.indent === ind && top.node.t !== kind) {
+          // Another kind of list at the same place: a new list beside it.
+          stack.pop();
+          top = null;
+        }
+        if (!top || top.indent < ind) {
+          var under = stack.length ? stack[stack.length - 1] : null;
+          if (under && stack.length >= MD_DEPTH) top = under;      // no deeper than MD_DEPTH: kept at the deepest
+          else {
+            var node = newList(kind, num);
+            if (under) under.node.c[under.node.c.length - 1].c.push(node);
+            else out.push(node);
+            top = { indent: ind, node: node };
+            stack.push(top);
+          }
+        }
+        lastLi = { t: 'li', c: mdInline(mdTrimEnd(String(m[3] || '')), depth) };
+        if (kind === 'ol') {
+          lastLi.n = num;
+          // A number of three digits or more (a job number, a year) does
+          // not fit the usual margin: the list is drawn with its numbers inside.
+          if (num >= 100 && top.node.t === 'ol') top.node.wide = true;
+        }
+        top.node.c.push(lastLi);
+        i++;
+        continue;
+      }
+      if (!lastLi) break;
+      // Under an item: more of it, unless it starts a block of its own at
+      // the margin.
+      if (mdIndent(l) < 2 && mdStarts(sc, i, false)) break;
+      lastLi.c.push({ t: 'br' });
+      lastLi.c.push.apply(lastLi.c, mdInline(mdTrim(l), depth));
+      i++;
+    }
+    return i;
+  }
+
+  /* How many of ch in a row from i. */
+  function mdRun(s, i, ch) {
+    var n = 0;
+    while (s.charAt(i + n) === ch) n++;
+    return n;
+  }
+  function mdSpace(c) { return !c || /\s/.test(c); }
+  function mdWordChar(c) { return Boolean(c) && /[A-Za-z0-9]/.test(c); }
+  /* A run of r delimiters at i may open: something other than a space
+   * after it, and (for _ and a single *) not inside a word. */
+  function mdOpens(s, i, r, ch) {
+    if (mdSpace(s.charAt(i + r))) return false;
+    if ((ch === '_' || r === 1) && mdWordChar(s.charAt(i - 1))) return false;
+    return true;
+  }
+  function mdCloses(s, j, rr, ch, want) {
+    if (mdSpace(s.charAt(j - 1))) return false;
+    if ((ch === '_' || want === 1) && mdWordChar(s.charAt(j + rr))) return false;
+    return true;
+  }
+  /* Where the closing ** (want 2) or * (want 1) of ch is, from `from`, or
+   * -1. A run of three or more closes with its last ones. */
+  function mdCloseAt(s, from, ch, want) {
+    for (var j = from; j < s.length; j++) {
+      var c = s.charAt(j);
+      if (c === '\\') { j++; continue; }
+      if (c !== ch) continue;
+      var rr = mdRun(s, j, ch);
+      var fits = want === 2 ? rr >= 2 : rr !== 2;
+      if (fits && mdCloses(s, j, rr, ch, want)) return j + rr - want;
+      j += rr - 1;
+    }
+    return -1;
+  }
+  /* [words](address) from i (at the "["): { text, end }, or null. Brackets
+   * and parentheses inside each other at most four deep, the words at most
+   * 1,000 characters and the address 2,000: so no run of brackets makes a
+   * line slow to draw. */
+  function mdLink(s, i) {
+    var depthB = 0, j = i, lim = Math.min(s.length, i + 1000);
+    for (; j < lim; j++) {
+      var c = s.charAt(j);
+      if (c === '\\') { j++; continue; }
+      if (c === '[') { if (++depthB > 4) return null; }
+      else if (c === ']' && --depthB === 0) break;
+    }
+    if (j >= lim || s.charAt(j) !== ']' || s.charAt(j + 1) !== '(') return null;
+    var p = 0, k = j + 1, lim2 = Math.min(s.length, j + 2002);
+    for (; k < lim2; k++) {
+      var d = s.charAt(k);
+      if (d === '\\') { k++; continue; }
+      if (d === '(') { if (++p > 4) return null; }
+      else if (d === ')' && --p === 0) break;
+    }
+    if (k >= lim2 || s.charAt(k) !== ')') return null;
+    return { text: s.slice(i + 1, j), end: k + 1 };
+  }
+
+  /* One line's words as inline nodes: text, strong, em, code. */
+  function mdInline(s, depth) {
+    s = String(s == null ? '' : s);
+    if (!s) return [];
+    if (depth > MD_DEPTH || s.length > MD_LINE_MAX) return [{ t: 'text', v: s }];
+    var out = [], buf = '';
+    var none = {};                     // a delimiter that found no closer: none later in the line will either
+    function flush() {
+      if (!buf) return;
+      var last = out[out.length - 1];
+      if (last && last.t === 'text') last.v += buf;
+      else out.push({ t: 'text', v: buf });
+      buf = '';
+    }
+    function put(nodes) {
+      flush();
+      for (var k = 0; k < nodes.length; k++) {
+        var last = out[out.length - 1];
+        if (nodes[k].t === 'text' && last && last.t === 'text') last.v += nodes[k].v;
+        else out.push(nodes[k]);
+      }
+    }
+    var i = 0;
+    while (i < s.length) {
+      var ch = s.charAt(i);
+      if (ch === '\\' && i + 1 < s.length && MD_PUNCT.indexOf(s.charAt(i + 1)) >= 0) { buf += s.charAt(i + 1); i += 2; continue; }
+      if (ch === '`') {
+        var n = mdRun(s, i, '`');
+        var close = none['`' + n] ? -1 : s.indexOf(new Array(n + 1).join('`'), i + n);
+        while (close >= 0 && (s.charAt(close + n) === '`' || s.charAt(close - 1) === '`')) close = s.indexOf(new Array(n + 1).join('`'), close + 1);
+        if (close < 0) { none['`' + n] = true; buf += s.substr(i, n); i += n; continue; }
+        var code = s.slice(i + n, close);
+        if (code.length > 2 && code.charAt(0) === ' ' && code.charAt(code.length - 1) === ' ') code = code.slice(1, -1);
+        put([{ t: 'code', v: code }]);
+        i = close + n;
+        continue;
+      }
+      if ((ch === '!' && s.charAt(i + 1) === '[') || ch === '[') {
+        var at = ch === '!' ? i + 1 : i;
+        var ln = mdLink(s, at);
+        if (ln) { put(mdInline(ln.text, depth + 1)); i = ln.end; continue; }
+        buf += ch;
+        i++;
+        continue;
+      }
+      if (ch === '*' || ch === '_') {
+        var r = mdRun(s, i, ch);
+        if (r >= 2 && r <= 3 && mdOpens(s, i, r, ch)) {
+          var c2 = none[ch + ch] ? -1 : mdCloseAt(s, i + r, ch, 2);
+          if (c2 < 0) none[ch + ch] = true;
+          else { put([{ t: 'strong', c: mdInline(s.slice(i + 2, c2), depth + 1) }]); i = c2 + 2; continue; }
+        }
+        if (r === 1 && mdOpens(s, i, 1, ch)) {
+          var c1 = none[ch] ? -1 : mdCloseAt(s, i + 1, ch, 1);
+          if (c1 < 0) none[ch] = true;
+          else if (c1 > i + 1) { put([{ t: 'em', c: mdInline(s.slice(i + 1, c1), depth + 1) }]); i = c1 + 1; continue; }
+        }
+        buf += s.substr(i, r);
+        i += r;
+        continue;
+      }
+      // Plain words up to the next mark, in one step.
+      var next = i + 1;
+      while (next < s.length && MD_MARKS.indexOf(s.charAt(next)) < 0) next++;
+      buf += s.slice(i, next);
+      i = next;
+    }
+    flush();
+    return out;
+  }
+
+  /* The words of some nodes, a br as a line break. */
+  function mdText(nodes) {
+    var s = '';
+    for (var i = 0; i < (nodes || []).length; i++) {
+      var nd = nodes[i];
+      if (!nd) continue;
+      if (nd.t === 'br') s += '\n';
+      else if (typeof nd.v === 'string') s += nd.v;
+      else if (nd.c) s += mdText(nd.c);
+    }
+    return s;
+  }
+  /* The answer's words as plain text, for Copy: no asterisks or hashes,
+   * lists kept as "- " and "1." lines, each number as it was written. */
+  function mdPlain(text) {
+    var lines = [];
+    mdPlainBlocks(mdTree(text), '', lines);
+    var s = lines.join('\n').replace(/\n{3,}/g, '\n\n');
+    var a = 0;
+    while (s.charAt(a) === '\n') a++;
+    return mdTrimEnd(a ? s.slice(a) : s);
+  }
+  function mdPlainBlocks(nodes, pad, lines) {
+    for (var i = 0; i < nodes.length; i++) {
+      var nd = nodes[i];
+      if (nd.t === 'ul' || nd.t === 'ol') {
+        var num = nd.t === 'ol' ? (nd.start || 1) : 0;
+        for (var k = 0; k < nd.c.length; k++) {
+          var li = nd.c[k], inline = [], inner = [];
+          for (var q = 0; q < li.c.length; q++) (li.c[q].t === 'ul' || li.c[q].t === 'ol' ? inner : inline).push(li.c[q]);
+          var mark = nd.t === 'ol' ? (typeof li.n === 'number' ? li.n : num + k) + '. ' : '- ';
+          var words = mdText(inline).split('\n');
+          lines.push(pad + mark + words[0]);
+          for (var w = 1; w < words.length; w++) lines.push(pad + '  ' + words[w]);
+          if (inner.length) mdPlainBlocks(inner, pad + '  ', lines);
+        }
+        if (!pad) lines.push('');
+        continue;
+      }
+      if (nd.t === 'blockquote') { mdPlainBlocks(nd.c, pad, lines); continue; }
+      if (nd.t === 'hr') { lines.push(''); continue; }
+      var t = mdText(nd.t === 'pre' ? nd.c : (nd.c || [])).split('\n');
+      for (var z = 0; z < t.length; z++) lines.push(pad + t[z]);
+      if (!pad) lines.push('');
+    }
+  }
+  /* ── MD WORDS end ──────────────────────────────────────────────────── */
+
+  /* The tree onto the page, in el (emptied first): createElement and text
+   * nodes only, tags from MD_TAGS only. */
+  function mdDraw(tree, el) {
+    el.textContent = '';
+    if (el.classList) el.classList.add('mathis-md');
+    mdAppend(el, tree, 0);
+    return el;
+  }
+  /* A numbered list's numbers: where they do not simply count up from the
+   * first, each item carries its own (digits only). */
+  function mdCounts(nd) {
+    var from = typeof nd.start === 'number' ? nd.start : 1;
+    for (var k = 0; k < (nd.c || []).length; k++) {
+      var li = nd.c[k];
+      if (li && typeof li.n === 'number' && li.n !== from + k) return false;
+    }
+    return true;
+  }
+  function mdAppend(parent, nodes, depth, counts) {
+    for (var i = 0; i < (nodes || []).length; i++) {
+      var nd = nodes[i];
+      if (!nd || typeof nd !== 'object') continue;
+      if (nd.t === 'text' || !MD_OWN.call(MD_TAGS, nd.t) || depth > 40) {
+        parent.appendChild(document.createTextNode(nd.t === 'text' ? String(nd.v == null ? '' : nd.v) : mdText([nd])));
+        continue;
+      }
+      var x = document.createElement(nd.t);
+      if (nd.t === 'ol' && typeof nd.start === 'number' && nd.start > 1 && nd.start < 1e9) x.setAttribute('start', String(Math.floor(nd.start)));
+      if (nd.t === 'ol' && nd.wide === true && x.classList) x.classList.add('mathis-ol-wide');
+      if (nd.t === 'li' && counts === false && typeof nd.n === 'number' && nd.n >= 0 && nd.n < 1e9) x.setAttribute('value', String(Math.floor(nd.n)));
+      if (typeof nd.v === 'string') x.appendChild(document.createTextNode(nd.v));
+      else if (nd.c) mdAppend(x, nd.c, depth + 1, nd.t === 'ol' ? mdCounts(nd) : undefined);
+      parent.appendChild(x);
+    }
+  }
+  /* The words of an answer, drawn into el. */
+  function drawAnswer(el, text) {
+    return mdDraw(mdTree(text), el);
+  }
+  /* ── MD RENDER end ──────────────────────────────────────────────────── */
+
   function add(kind, text) {
     var el = document.createElement('div');
     el.className = 'mathis-msg ' + kind;
@@ -4284,11 +4828,15 @@
     }, true);
   }
 
+  /* text: the words, or a function giving them, asked only when Copy is
+   * pressed (an answer's plain words are worked out then, not as its row
+   * is made). */
   function copyButton(text) {
     var b = rowButton('mathis-copy', COPY_SVG, 'Copy');
     var t = null;
     b.onclick = function () {
-      copyText(String(text == null ? '' : text), function (ok) {
+      var words = typeof text === 'function' ? text() : text;
+      copyText(String(words == null ? '' : words), function (ok) {
         clearTimeout(t);
         b.innerHTML = (ok ? COPIED_SVG : COPY_SVG) + '<span class="mathis-ico-said">' + (ok ? 'Copied' : 'Could not copy') + '</span>';
         b.setAttribute('aria-label', ok ? 'Copied' : 'Could not copy');
@@ -4317,8 +4865,9 @@
     acts.className = 'mathis-acts mathis-quiet';
     acts.setAttribute('role', 'group');
     acts.setAttribute('aria-label', 'This answer');
-    // The words only, as plain text: a table keeps its own copy as CSV.
-    if (String(snap.answer || '').trim()) acts.appendChild(copyButton(snap.answer));
+    // The words only, as plain text (mdPlain: no asterisks or hashes),
+    // worked out when Copy is pressed: a table keeps its own copy as CSV.
+    if (String(snap.answer || '').trim()) acts.appendChild(copyButton(function () { return mdPlain(snap.answer); }));
 
     var up = rowButton('mathis-thumb up', UP_SVG, 'Good answer');
     var down = rowButton('mathis-thumb down', DOWN_SVG, 'Wrong or unhelpful');
@@ -9174,7 +9723,7 @@
     b.disabled = true;
     var p;
     try {
-      p = fetch('/api/ai/mathis-module?id=' + encodeURIComponent(c.threadId), { headers: { Authorization: 'Bearer ' + token() } });
+      p = fetch('/api/ai/mathis-module?id=' + encodeURIComponent(c.threadId) + '&md=1', { headers: { Authorization: 'Bearer ' + token() } });
     } catch (e) { p = Promise.reject(e); }
     p.then(function (r) {
       return r.json().catch(function () { return null; }).then(function (j) { return { status: r.status, body: j }; });
@@ -9201,7 +9750,7 @@
     t.failed = null;
     t.answer = got.a.content;
     var el = t.answerEl && inLog(t.answerEl) ? t.answerEl : answerSlot();
-    el.textContent = got.a.content;
+    drawAnswer(el, got.a.content);
     t.questionId = posInt(got.q.id);
     t.answerId = got.a.withheld ? null : posInt(got.a.id);
     if (t.rowEl && t.rowEl.parentNode) t.rowEl.parentNode.removeChild(t.rowEl);
@@ -9476,8 +10025,11 @@
    * nothing of it. 'ondemand' (m39): a read the user did not ask to see is
    * kept closed under the answer (renderOnDemand), so the server may send it
    * as 'ondemand'; a copy without it is sent it as figures, drawn as before,
-   * notes and all. */
-  var RENDERS = ['query', 'library', 'open', 'preview', 'ondemand'];
+   * notes and all. 'markdown' (m41, part 1b): the answer's words are drawn
+   * (mdTree/mdDraw: bold, lists, small headings), so the model may format
+   * like a chat; a copy without it is told per question that its screen
+   * shows plain text. */
+  var RENDERS = ['query', 'library', 'open', 'preview', 'ondemand', 'markdown'];
 
   function body(q) {
     // A follow-up under a shared conversation: seedFrom, and no threadId.
@@ -9554,6 +10106,28 @@
     var dec = new TextDecoder();
     var buf = '';
     var answerEl = null;
+    // The words so far, drawn again whole (part 1b): a bold or a list is
+    // drawn once its mark closes, typed until then. Drawn once for all the
+    // pieces one network read brought, not once a piece, and a long answer
+    // that takes a while to draw is drawn at most every few of its own
+    // drawing times, so the page keeps up however fast the pieces come.
+    // The last words are always drawn (drawWords(true) at the end).
+    var answerText = '';
+    var drawn = null, drawCost = 0, drawnAt = 0, drawLater = null;
+    function drawWords(last) {
+      if (!answerEl || answerText === drawn) return;
+      var now = Date.now();
+      if (!last && drawCost > 12 && now - drawnAt < drawCost * 4) {
+        if (!drawLater) drawLater = setTimeout(function () { drawLater = null; drawWords(false); }, drawCost * 4 - (now - drawnAt));
+        return;
+      }
+      if (drawLater) { clearTimeout(drawLater); drawLater = null; }
+      drawAnswer(answerEl, answerText);
+      drawn = answerText;
+      drawnAt = Date.now();
+      drawCost = drawnAt - now;
+      follow();
+    }
     var payload = null;
 
     function frame(raw) {
@@ -9576,9 +10150,8 @@
         shown.any = true;
         // Above this answer's figures, whichever came first.
         if (!answerEl) { answerEl = answerSlot(); }
-        answerEl.textContent += data.text;
+        answerText += data.text;
         turn.answer += data.text;
-        follow();
       } else if (ev === 'figures' && data) {
         shown.any = true;
         renderFigures(data);
@@ -9611,6 +10184,7 @@
       return reader.read().then(function (res) {
         if (res.done) {
           if (buf.trim()) frame(buf);
+          drawWords(true);
           if (payload) { finish(payload, null, shown); return; }
           // The stream ended without a done frame: the function hit its
           // duration ceiling, or something between here and it gave up. If
@@ -9628,7 +10202,12 @@
         var parts = buf.split('\n\n');
         buf = parts.pop();
         for (var i = 0; i < parts.length; i++) frame(parts[i]);
+        drawWords(false);
         return pump();
+      }, function (err) {
+        // The connection broke: what arrived is drawn as it stands.
+        drawWords(true);
+        throw err;
       });
     }
     return pump();
@@ -9662,7 +10241,7 @@
     if (answer) {
       shown.any = true;
       turn.answer = answer;
-      answerSlot().textContent = answer;
+      drawAnswer(answerSlot(), answer);
       follow();
     }
     // The JSON path carries every digest at once; the stream has already
