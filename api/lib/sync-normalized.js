@@ -7,6 +7,12 @@
  *
  * All functions are safe to call repeatedly — upserts throughout.
  * Errors are thrown so callers can decide whether to surface or swallow them.
+ *
+ * The admin sync (api/admin/sync-db.js) and the sign-in's background sync
+ * (api/auth/login.js) pass `{ keep: true }`: they delete nothing without a
+ * copy and never replace a table's rows with an empty or unread list. The
+ * live write-through passes nothing, and mirrors each list whole as it always
+ * has.
  */
 
 // The comma handling lives in ./numeric, which every reader of this money
@@ -23,6 +29,62 @@ function safeDate(v) {
   if (!v) return null;
   const s = String(v).slice(0, 10);
   return s.length === 10 ? s : null;
+}
+
+// ── The admin sync's keep (api/admin/sync-db.js) ──────────────────────────
+// What each table's answer says: the list was written to it ('synced'), the
+// table was left as it was with nothing to write ('kept'), or the list could
+// not be read and the table was left as it was (UNREAD, never a 0).
+const UNREAD = 'could not be read';
+// A list as the admin sync read it: the entries, or null where what is
+// stored is not a list. Nothing stored (no record, or null) is no entries.
+function keptList(value, itemsKey) {
+  if (value === undefined || value === null) return [];
+  if (Array.isArray(value)) return value;
+  if (itemsKey && typeof value === 'object' && Array.isArray(value[itemsKey])) return value[itemsKey];
+  return null;
+}
+// The answer of a table the admin sync only adds to and updates: rows its
+// list leaves out are kept (no DELETE).
+function upsertAnswer(name, list, written) {
+  if (list === null) return { [name]: UNREAD, table: UNREAD };
+  return { [name]: written, table: written > 0 ? 'synced' : 'kept' };
+}
+// Who ran a keeping rebuild and why (each row it copies away carries both:
+// 'admin-sync' for the Run Sync, 'sign-in-sync' for the sign-in's background
+// sync, api/auth/login.js), and the version of the list it read, which it
+// holds to (api/lib/linked-entries.js gives the live sync the same).
+function keepingOpts(opts) {
+  const o = opts || {};
+  return {
+    by: o.by ? String(o.by) : null,
+    reason: o.reason ? String(o.reason) : 'admin-sync',
+    version: o.version ? String(o.version) : null,
+  };
+}
+// A keeping rebuild's one statement, under a lock per company and table where
+// the driver has transactions (the deploy's): two rebuilds of the same table
+// run at once go one after the other, and the second finds the table already
+// holding the list. Without them (a test shim), as it is.
+async function runKeeping(sql, lockKey, replace) {
+  if (typeof sql.transaction === 'function') {
+    const out = await sql.transaction([sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`, replace()]);
+    return Array.isArray(out) ? out[1] : null;
+  }
+  return replace();
+}
+// The answer of a keeping rebuild, from its statement's row.
+//   - the list moved on while the sync ran (a save landed): the table is left
+//     to that save's own sync, 'kept';
+//   - the table already holds exactly the list: nothing taken away and
+//     nothing copied, 'synced' with the list's count;
+//   - else the rows written and the rows copied away first.
+function keepingAnswer(name, items, rows) {
+  const r = rows && rows[0];
+  if (!r) return { [name]: UNREAD, table: UNREAD, copied: 0 };
+  if (!r.current) return { [name]: 0, table: 'kept', copied: 0 };
+  if (!r.differs) return { [name]: items.length, table: 'synced', copied: 0 };
+  return { [name]: Number(r.written) || 0, table: 'synced', copied: Number(r.copied) || 0 };
 }
 
 // The mirror tables below are keyed on the record id alone, across every
@@ -349,8 +411,9 @@ async function syncPurchaseOrders(sql, companyCode, value) {
 // every statement holds only while the blob is still at that version, so a
 // sync overtaken by a later write does nothing and the later write's own
 // sync leaves the mirror whole (api/lib/linked-entries.js). Without it, as
-// it always was.
-async function syncInventory(sql, companyCode, value, version) {
+// it always was. With `opts.keep` (the admin sync): syncInventoryKeeping.
+async function syncInventory(sql, companyCode, value, version, opts = {}) {
+  if (opts && opts.keep) return syncInventoryKeeping(sql, companyCode, value, opts);
   const list = Array.isArray(value) ? value
     : (value && Array.isArray(value.items) ? value.items : []);
   if (version) return syncInventoryAt(sql, companyCode, list, String(version));
@@ -434,11 +497,83 @@ async function syncInventoryAt(sql, companyCode, list, version) {
   return { inventory_items: rows.length };
 }
 
+/**
+ * The admin sync's inventory rebuild (and the sign-in's, api/auth/login.js).
+ * An empty or unread list never replaces a table with rows: the table is left
+ * as it is and its answer is "could not be read". A list that does replace it
+ * keeps every row it takes away first, whole, in mirror_rows_cleared, in the
+ * same statement as the delete and the new rows: if any of it fails, none of
+ * it lands. A table that already holds exactly the list is left alone, so a
+ * rerun copies nothing; and a list a save moved on from while the sync ran
+ * (`opts.version`, the version it was read at) changes nothing, the save's
+ * own sync having it. Under the live sync's lock per company's inventory
+ * (syncInventoryAt), so the two never interleave.
+ */
+async function syncInventoryKeeping(sql, companyCode, value, opts = {}) {
+  const list = keptList(value, 'items');
+  const items = (list || []).filter(Boolean).map(item => ({
+    project_id: item.project_id || item.projectId || null,
+    infill_type: item.rubber_type || item.infill_type || item.infillType || item.type || 'Unknown',
+    location: item.location || null,
+    quantity: safeFloat(item.bags_produced ?? item.quantity) ?? 0,
+    unit: item.unit || null,
+    unit_cost: safeFloat(item.unit_cost ?? item.unitCost) ?? null,
+    notes: item.notes || null,
+    date_added: safeDate(item.date || item.date_added || item.dateAdded),
+  }));
+  if (!items.length) {
+    const held = await sql`SELECT EXISTS (SELECT 1 FROM inventory_items WHERE company_code = ${companyCode}) AS held`;
+    if (list === null || (held[0] && held[0].held)) return { inventory_items: UNREAD, table: UNREAD, copied: 0 };
+    return { inventory_items: 0, table: 'synced', copied: 0 };
+  }
+  const { by, reason, version } = keepingOpts(opts);
+  const blob = `${companyCode}:fct_inventory`;
+  const replace = () => sql`
+    WITH want AS (
+      SELECT r.project_id, r.infill_type, r.location, r.quantity::numeric(14,4) AS quantity, r.unit,
+             r.unit_cost::numeric(14,4) AS unit_cost, r.notes, r.date_added
+        FROM jsonb_to_recordset(${JSON.stringify(items)}::jsonb)
+             AS r(project_id text, infill_type text, location text, quantity numeric, unit text, unit_cost numeric, notes text, date_added date)
+    ), have AS (
+      SELECT project_id, infill_type, location, quantity, unit, unit_cost, notes, date_added
+        FROM inventory_items WHERE company_code = ${companyCode}
+    ), state AS (
+      SELECT (${version}::text IS NULL OR EXISTS (
+                SELECT 1 FROM app_data WHERE key = ${blob} AND updated_at = ${version}::timestamptz)) AS current,
+             EXISTS (SELECT 1 FROM ((SELECT * FROM want EXCEPT ALL SELECT * FROM have)
+                                    UNION ALL
+                                    (SELECT * FROM have EXCEPT ALL SELECT * FROM want)) d) AS differs
+    ), gone AS (
+      DELETE FROM inventory_items
+       WHERE company_code = ${companyCode} AND (SELECT current AND differs FROM state)
+      RETURNING *
+    ), kept AS (
+      INSERT INTO mirror_rows_cleared (company_code, table_name, entry, cleared_by, reason)
+      SELECT ${companyCode}::text, 'inventory_items', to_jsonb(g), ${by}::text, ${reason}::text FROM gone g
+      RETURNING 1
+    ), put AS (
+      INSERT INTO inventory_items (
+        company_code, project_id, infill_type, location,
+        quantity, unit, unit_cost, notes, date_added, updated_at
+      )
+      SELECT ${companyCode}::text, w.project_id, w.infill_type, w.location, w.quantity, w.unit, w.unit_cost, w.notes, w.date_added, NOW()
+        FROM want w
+       WHERE (SELECT current AND differs FROM state)
+      RETURNING 1
+    )
+    SELECT (SELECT count(*) FROM put)::int AS written, (SELECT count(*) FROM kept)::int AS copied,
+           (SELECT current FROM state) AS current, (SELECT differs FROM state) AS differs
+  `;
+  return keepingAnswer('inventory_items', items, await runKeeping(sql, 'inventory-items:' + companyCode, replace));
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // COST ROWS  (fct_cost_rows → cost_items)
 // Delete-then-reinsert by company so edits/deletes propagate.
+// With `opts.keep` (the admin sync): syncCostRowsKeeping.
 // ─────────────────────────────────────────────────────────────────────────────
-async function syncCostRows(sql, companyCode, value) {
+async function syncCostRows(sql, companyCode, value, opts = {}) {
+  if (opts && opts.keep) return syncCostRowsKeeping(sql, companyCode, value, opts);
   const list = Array.isArray(value) ? value : [];
 
   await sql`DELETE FROM cost_items WHERE company_code = ${companyCode}`;
@@ -467,84 +602,88 @@ async function syncCostRows(sql, companyCode, value) {
   return { cost_items };
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
-// TRUCKING ENTRIES  (fct_trucking → trucking_entries)
-// Upsert by app-provided UUID id.
-// ─────────────────────────────────────────────────────────────────────────────
-async function syncTrucking(sql, companyCode, value) {
-  const list = Array.isArray(value) ? value : [];
-
-  // Delete rows that are no longer in the blob (handles deletions).
-  const ids = list.map(t => t && t.id).filter(Boolean);
-  if (ids.length) {
-    await sql`
-      DELETE FROM trucking_entries
-      WHERE company_code = ${companyCode}
-        AND id <> ALL(${ids})
-    `;
-  } else {
-    await sql`DELETE FROM trucking_entries WHERE company_code = ${companyCode}`;
+/**
+ * The admin sync's cost row rebuild, kept as the inventory's is
+ * (syncInventoryKeeping): an empty or unread list leaves a table with rows as
+ * it is ("could not be read"); a list that replaces it keeps every row it
+ * takes away first, in the same statement; a table that already holds the
+ * list, or a list a save moved on from meanwhile, is left alone. Under a lock
+ * per company's cost rows, so two syncs at once do not both add theirs.
+ */
+async function syncCostRowsKeeping(sql, companyCode, value, opts = {}) {
+  const list = keptList(value);
+  const items = (list || []).filter(Boolean).map(row => ({
+    cost_code: row.cost_code || row.costCode || '',
+    sub_code: row.sub_code || row.subCode || null,
+    quantity: safeFloat(row.quantity) ?? 0,
+    bid_item_cost: safeFloat(row.bid_item_cost ?? row.bidItemCost) ?? 0,
+    status: row.status || 'Active',
+    description: row.description || null,
+  }));
+  if (!items.length) {
+    const held = await sql`SELECT EXISTS (SELECT 1 FROM cost_items WHERE company_code = ${companyCode}) AS held`;
+    if (list === null || (held[0] && held[0].held)) return { cost_items: UNREAD, table: UNREAD, copied: 0 };
+    return { cost_items: 0, table: 'synced', copied: 0 };
   }
-
-  let trucking_entries = 0;
-  for (const t of list) {
-    if (!t || !t.id) continue;
-    const wrote = await sql`
-      INSERT INTO trucking_entries (
-        id, company_code, tr_number, driver, truck_type, project_id,
-        date, material_hauled, loads, rate, hours, status, notes,
-        cost_code, sub_code, updated_at
-      ) VALUES (
-        ${t.id}, ${companyCode},
-        ${t.tr_number  || t.trNumber  || null},
-        ${t.driver     || null},
-        ${t.truck_type || t.truckType || null},
-        ${t.project_id || t.projectId || null},
-        ${safeDate(t.date)},
-        ${t.material_hauled || t.materialHauled || null},
-        ${safeFloat(t.loads)  ?? null},
-        ${safeFloat(t.rate)   ?? null},
-        ${safeFloat(t.hours)  ?? null},
-        ${t.status || 'pending'},
-        ${t.notes  || null},
-        ${t.cost_code || t.costCode || null},
-        ${t.sub_code  || t.subCode  || null},
-        NOW()
-      )
-      ON CONFLICT (id) DO UPDATE SET
-        tr_number       = EXCLUDED.tr_number,
-        driver          = EXCLUDED.driver,
-        truck_type      = EXCLUDED.truck_type,
-        project_id      = EXCLUDED.project_id,
-        date            = EXCLUDED.date,
-        material_hauled = EXCLUDED.material_hauled,
-        loads           = EXCLUDED.loads,
-        rate            = EXCLUDED.rate,
-        hours           = EXCLUDED.hours,
-        status          = EXCLUDED.status,
-        notes           = EXCLUDED.notes,
-        cost_code       = EXCLUDED.cost_code,
-        sub_code        = EXCLUDED.sub_code,
-        updated_at      = NOW()
-      WHERE trucking_entries.company_code = EXCLUDED.company_code
-      RETURNING id
-    `;
-    if (await leftOut(sql, wrote, 'trucking_entries', t.id, companyCode)) continue;
-    trucking_entries++;
-  }
-
-  return { trucking_entries };
+  const { by, reason, version } = keepingOpts(opts);
+  const blob = `${companyCode}:fct_cost_rows`;
+  const replace = () => sql`
+    WITH want AS (
+      SELECT r.cost_code, r.sub_code, r.quantity::numeric(14,4) AS quantity,
+             r.bid_item_cost::numeric(14,4) AS bid_item_cost, r.status, r.description
+        FROM jsonb_to_recordset(${JSON.stringify(items)}::jsonb)
+             AS r(cost_code text, sub_code text, quantity numeric, bid_item_cost numeric, status text, description text)
+    ), have AS (
+      SELECT cost_code, sub_code, quantity, bid_item_cost, status, description
+        FROM cost_items WHERE company_code = ${companyCode}
+    ), state AS (
+      SELECT (${version}::text IS NULL OR EXISTS (
+                SELECT 1 FROM app_data WHERE key = ${blob} AND updated_at = ${version}::timestamptz)) AS current,
+             EXISTS (SELECT 1 FROM ((SELECT * FROM want EXCEPT ALL SELECT * FROM have)
+                                    UNION ALL
+                                    (SELECT * FROM have EXCEPT ALL SELECT * FROM want)) d) AS differs
+    ), gone AS (
+      DELETE FROM cost_items
+       WHERE company_code = ${companyCode} AND (SELECT current AND differs FROM state)
+      RETURNING *
+    ), kept AS (
+      INSERT INTO mirror_rows_cleared (company_code, table_name, entry, cleared_by, reason)
+      SELECT ${companyCode}::text, 'cost_items', to_jsonb(g), ${by}::text, ${reason}::text FROM gone g
+      RETURNING 1
+    ), put AS (
+      INSERT INTO cost_items (company_code, cost_code, sub_code, quantity, bid_item_cost, status, description, updated_at)
+      SELECT ${companyCode}::text, w.cost_code, w.sub_code, w.quantity, w.bid_item_cost, w.status, w.description, NOW()
+        FROM want w
+       WHERE (SELECT current AND differs FROM state)
+      RETURNING 1
+    )
+    SELECT (SELECT count(*) FROM put)::int AS written, (SELECT count(*) FROM kept)::int AS copied,
+           (SELECT current FROM state) AS current, (SELECT differs FROM state) AS differs
+  `;
+  return keepingAnswer('cost_items', items, await runKeeping(sql, 'cost-items:' + companyCode, replace));
 }
+
+// TRUCKING ENTRIES: no sync here. The old single ticket list (fct_trucking)
+// is no longer saved (api/data/[key].js NOT_WRITTEN_HERE) and the admin sync
+// does not rebuild tickets: each ticket save keeps its own second copy
+// (api/lib/linked-entries.js syncMirrorAt for the four job divisions,
+// api/trucking.js _syncTrucking for the others). The sync this held deleted
+// every division's rows that one old Turf list left out, with no copy.
 
 // ─────────────────────────────────────────────────────────────────────────────
 // SCALE MANUAL ENTRIES  (fct_scale_manual → scale_manual_entries)
-// Upsert by app-provided UUID id.
+// Upsert by app-provided UUID id. With `opts.keep` (the admin sync) nothing
+// is deleted: a row the list leaves out is kept.
 // ─────────────────────────────────────────────────────────────────────────────
-async function syncScaleManual(sql, companyCode, value) {
-  const list = Array.isArray(value) ? value : [];
+async function syncScaleManual(sql, companyCode, value, opts = {}) {
+  const keep = Boolean(opts && opts.keep);
+  const read = keep ? keptList(value) : null;
+  const list = keep ? (read || []) : (Array.isArray(value) ? value : []);
 
   const ids = list.map(e => e && e.id).filter(Boolean);
-  if (ids.length) {
+  if (keep) {
+    // Upsert only: a row the list leaves out is kept.
+  } else if (ids.length) {
     await sql`
       DELETE FROM scale_manual_entries
       WHERE company_code = ${companyCode}
@@ -592,18 +731,24 @@ async function syncScaleManual(sql, companyCode, value) {
     scale_manual_entries++;
   }
 
+  if (keep) return upsertAnswer('scale_manual_entries', read, scale_manual_entries);
   return { scale_manual_entries };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // INTERCOMPANY COMPANIES  (fct_intercompany_companies → intercompany_companies)
-// Upsert by app-provided id; delete rows no longer in the list.
+// Upsert by app-provided id; delete rows no longer in the list. With
+// `opts.keep` (the admin sync) nothing is deleted.
 // ─────────────────────────────────────────────────────────────────────────────
-async function syncIntercompanyCompanies(sql, companyCode, value) {
-  const list = Array.isArray(value) ? value : [];
+async function syncIntercompanyCompanies(sql, companyCode, value, opts = {}) {
+  const keep = Boolean(opts && opts.keep);
+  const read = keep ? keptList(value) : null;
+  const list = keep ? (read || []) : (Array.isArray(value) ? value : []);
 
   const ids = list.map(c => c && c.id).filter(Boolean);
-  if (ids.length) {
+  if (keep) {
+    // Upsert only: a row the list leaves out is kept.
+  } else if (ids.length) {
     await sql`
       DELETE FROM intercompany_companies
       WHERE company_code = ${companyCode}
@@ -632,12 +777,16 @@ async function syncIntercompanyCompanies(sql, companyCode, value) {
     intercompany_companies++;
   }
 
+  if (keep) return upsertAnswer('intercompany_companies', read, intercompany_companies);
   return { intercompany_companies };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
 // INTERCOMPANY BILLING ENTRIES  (fct_intercompany_billing_entries → intercompany_billing_entries)
-// Upsert by app-provided id; delete rows no longer in the list.
+// Upsert by app-provided id; delete rows no longer in the list. With
+// `opts.keep` (the admin sync) nothing is deleted: this copy is what lost Dust
+// Control rows are rebuilt from (api/dust-rows.js), so a sync run after a lost
+// list, when someone would run one, must not take it away.
 // Handles both trucking entries (haul_fee, task_number, driver …) and
 // dust entries (location, company_man, gallons_ub …).
 // ─────────────────────────────────────────────────────────────────────────────
@@ -669,13 +818,17 @@ async function _ensureIcObColumns(sql) {
   _icObColsEnsured = true;
 }
 
-async function syncIntercompanyBillingEntries(sql, companyCode, value) {
-  const list = Array.isArray(value) ? value : [];
+async function syncIntercompanyBillingEntries(sql, companyCode, value, opts = {}) {
+  const keep = Boolean(opts && opts.keep);
+  const read = keep ? keptList(value) : null;
+  const list = keep ? (read || []) : (Array.isArray(value) ? value : []);
 
   await _ensureIcObColumns(sql);
 
   const ids = list.map(e => e && e.id).filter(Boolean);
-  if (ids.length) {
+  if (keep) {
+    // Upsert only: a row the list leaves out is kept.
+  } else if (ids.length) {
     await sql`
       DELETE FROM intercompany_billing_entries
       WHERE company_code = ${companyCode}
@@ -809,6 +962,7 @@ async function syncIntercompanyBillingEntries(sql, companyCode, value) {
     intercompany_billing_entries++;
   }
 
+  if (keep) return upsertAnswer('intercompany_billing_entries', read, intercompany_billing_entries);
   return { intercompany_billing_entries };
 }
 
@@ -1173,6 +1327,8 @@ async function syncOneQuarrySale(sql, companyCode, row) {
 // ROUTE DISPATCHER
 // Given a bare key (no company prefix) and its value, runs the right sync(s).
 // Returns a stats object (may be empty if the key doesn't map to any table).
+// The old single ticket list (fct_trucking) maps to none: it is no longer
+// saved, and its sync deleted every division's tickets the list left out.
 // ─────────────────────────────────────────────────────────────────────────────
 // `version`, where given, is the version `value` was written at: the
 // inventory's sync (syncInventory) and the quarry syncs (syncQuarryDaily,
@@ -1204,10 +1360,6 @@ async function syncForKey(sql, companyCode, key, value, version) {
 
   if (key === 'fct_cost_rows') {
     return syncCostRows(sql, companyCode, value);
-  }
-
-  if (key === 'fct_trucking') {
-    return syncTrucking(sql, companyCode, value);
   }
 
   if (key === 'fct_scale_manual') {
@@ -1243,7 +1395,7 @@ async function syncForKey(sql, companyCode, key, value, version) {
 
 module.exports = {
   syncProjects, syncLists, syncPurchaseOrders, syncInventory,
-  syncCostRows, syncTrucking, syncScaleManual,
+  syncCostRows, syncScaleManual,
   syncIntercompanyCompanies, syncIntercompanyBillingEntries,
   syncQuarryLists, syncQuarryDaily, syncQuarryCrushing, syncQuarrySales, syncOneQuarrySale,
   syncForKey,

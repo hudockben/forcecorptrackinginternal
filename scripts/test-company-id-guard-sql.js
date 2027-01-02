@@ -722,9 +722,10 @@ async function purchaseOrders() {
   const o = ((g.body && g.body.purchaseOrders) || []).find(x => x.id === 'zgbpo1');
   assert('B\'s fallback read lists B\'s order with B\'s lines only', o && (o.lines || []).length > 0 && !(o.lines || []).some(x => x.id === 'zg-a-left'), o);
 
-  // The old undivided order list still syncs (syncPurchaseOrders) on login
-  // and on an admin's resync, POST /api/admin/sync-db.
-  console.log('\n[POST /api/admin/sync-db (syncPurchaseOrders): A\'s old order list naming B\'s order id]');
+  // The old undivided order list is no longer rebuilt, at sign-in or on an
+  // admin's resync (POST /api/admin/sync-db): A's old list naming B's order
+  // id leaves B's row alone.
+  console.log('\n[POST /api/admin/sync-db: A\'s old order list naming B\'s order id]');
   r = await call(po, 'PUT', b, { query: { division: 'turf' }, body: { purchaseOrders: [Object.assign(mk('b5', 'B Supplier 5', 10), { id: 'zgbpo5', po_number: 'PO-ZG5' })], editedLineFields: {} } });
   await q(`INSERT INTO app_data (key, value, updated_at) VALUES ($1, $2::jsonb, NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
     [A + ':fct_purchase_orders', JSON.stringify([Object.assign(mk('a5', 'A WROTE 5', 1), { id: 'zgbpo5', po_number: 'PO-ZG5', deliveries: [{ date: '2026-12-03', units: 1, unit_cost: 1 }] })])]);
@@ -733,7 +734,7 @@ async function purchaseOrders() {
   assert('B\'s order keeps B\'s supplier', r.statusCode === 200 && row5 && row5.company_code === B && row5.supplier === 'B Supplier 5', { s: r.statusCode, b: r.body, row5 });
   const aDel5 = await q(`SELECT 1 FROM po_deliveries WHERE po_id = 'zgbpo5' AND company_code = $1`, [A]);
   assert('…and no delivery of A\'s goes under it', aDel5.length === 0, aDel5);
-  assert('…and a log line names A and the order', said(r, A, 'zgbpo5'), r.logs);
+  assert('…and the sync says orders are not rebuilt there', ((r.body && r.body.notes) || []).some(n => /^Purchase orders: not rebuilt here/.test(n)), r.body);
 }
 
 // ── Scale of Economy manual entries ────────────────────────────────────────
@@ -800,20 +801,22 @@ async function icCompanies() {
 }
 
 // ── Trucking tickets mirror, through the old undivided key ─────────────────
+// The old single ticket list is no longer saved at all (api/data/[key].js
+// NOT_WRITTEN_HERE), so A's save naming B's ticket id is refused and B's row
+// keeps B's figures.
 async function truckingOldKey() {
-  console.log('\n[PUT /api/data/fct_trucking (syncTrucking)]');
+  console.log('\n[PUT /api/data/fct_trucking (refused)]');
   const data = H('data/[key].js');
   const tr = H('trucking.js');
   let r = await call(tr, 'PUT', users.b_admin, { query: { division: 'turf' }, body: { truckingEntries: [{ id: 'zgbtk1', date: '2026-12-01', tr_number: 'B-TK1', driver: 'B Driver', truck_type: 'B Truck', loads: 5, rate: 90 }] } });
   assert('B saves its ticket', r.statusCode === 200, r.body);
   r = await call(data, 'PUT', users.a_admin, { query: { key: 'fct_trucking' }, body: { value: [{ id: 'zgbtk1', date: '2026-12-01', tr_number: 'A-TK', driver: 'A WROTE', truck_type: 'A Truck', loads: 1, rate: 1 }] } });
-  assert('A\'s save stands', r.statusCode === 200, r.body);
+  assert('A\'s save of the old ticket list is refused', r.statusCode === 403 && /old ticket list cannot be saved/i.test(String(r.body && r.body.error)), { s: r.statusCode, b: r.body });
   const row = await one(`SELECT company_code, tr_number, driver, rate::float8 AS rate FROM trucking_entries WHERE id = 'zgbtk1'`);
   assert('B\'s ticket keeps B\'s figures', row && row.company_code === B && row.tr_number === 'B-TK1' && row.driver === 'B Driver' && row.rate === 90, row);
-  assert('a log line names A and the ticket', said(r, A, 'zgbtk1'), r.logs);
   r = await call(data, 'PUT', users.b_admin, { query: { key: 'fct_trucking' }, body: { value: [{ id: 'zgbtk1', date: '2026-12-01', tr_number: 'B-TK1', driver: 'B Driver 2', truck_type: 'B Truck', loads: 5, rate: 90 }] } });
   const row2 = await one(`SELECT driver FROM trucking_entries WHERE id = 'zgbtk1'`);
-  assert('B\'s own save of the old key still reaches its row', r.statusCode === 200 && row2.driver === 'B Driver 2', row2);
+  assert('B\'s own save of the old key is refused too and changes nothing', r.statusCode === 403 && row2.driver === 'B Driver', { s: r.statusCode, row2 });
 }
 
 (async () => {
