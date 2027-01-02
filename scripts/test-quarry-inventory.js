@@ -25,6 +25,20 @@ const BRANDING_PATH = path.join(__dirname, '..', 'report-branding.js');
 const REPORT_TAB_PATH = path.join(__dirname, '..', 'report-tab.js');
 const AS_OF     = '2026-07-30';
 
+// The page's clock starts at noon UTC on AS_OF and runs from there: the
+// fixture is dated in 2026, and Home, Crushing and the As-Of picker all read
+// "today", so the page runs on AS_OF's own day on any real date.
+const PAGE_NOW = Date.parse(AS_OF + 'T12:00:00Z');
+function fixPageClock(win) {
+  const D = win.eval('Date');
+  const shift = PAGE_NOW - D.now();
+  const Fixed = class extends D {
+    constructor(...a) { if (a.length) super(...a); else super(D.now() + shift); }
+    static now() { return D.now() + shift; }
+  };
+  win.eval('(function (F) { Date = F; })')(Fixed);
+}
+
 // ── Fixture ────────────────────────────────────────────────────────────────
 // Homer City: 10% jaws→screen loss. McGees Mills: none configured.
 const CRUSH = [
@@ -126,6 +140,7 @@ function loadPage(blobs, writes, gate) {
     url: 'https://example.test/quarry.html',
     pretendToBeVisual: true,
     beforeParse(win) {
+      fixPageClock(win);
       // Stand in for the <script src="report-branding.js"> and
       // <script src="report-tab.js"> the page carries. Running the real
       // files, as the browser does, rather than stubbing the globals they
@@ -583,7 +598,7 @@ async function main() {
   const cutoffFor = (y) => win.eval(
     `(function(){const s=yearFilters.home;yearFilters.home=${JSON.stringify(y)};` +
     `const c=homeInventoryCutoff();yearFilters.home=s;return c;})()`);
-  const today = new Date();
+  const today = new win.Date();
   const todayIso = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   check('past year closes at its year end', cutoffFor('2025'), '2025-12-31');
   check('current year runs to today',      cutoffFor(String(today.getFullYear())), todayIso);

@@ -405,9 +405,16 @@ function watchErrors(page) {
   page.on('pageerror', e => page.errors.push('pageerror: ' + e.message));
   page.on('console', m => { if (m.type() === 'error' && !EXPECTED.test(m.text())) page.errors.push('console: ' + m.text()); });
 }
+// The pages' clock stands in December 2026, the month of the fixture's
+// uploads, so "uploaded by you, Dec N" is a date of the year on screen on any
+// real date (browseDate adds the year only to another year's date). Only the
+// page's clock is fixed: the server, the database and the cards' 30 minutes
+// keep real time.
+const PAGE_NOW = new Date('2026-12-15T15:00:00Z');
 async function newContext(o = {}) {
   const ctx = await browser.newContext(Object.assign({ viewport: o.viewport || { width: 1440, height: 1000 }, deviceScaleFactor: SHOTS ? 2 : 1 },
-    o.phone ? { isMobile: true, hasTouch: true } : {}));
+    o.phone ? { isMobile: true, hasTouch: true } : {}, o.timezoneId ? { timezoneId: o.timezoneId } : {}));
+  await ctx.clock.install({ time: o.pageNow || PAGE_NOW });
   await ctx.route(/^https:\/\/acct\.r2\.cloudflarestorage\.com\//, route => {
     const o2 = S3.get(s3Key(route.request().url()));
     return o2 ? route.fulfill({ status: 200, contentType: o2.type || 'application/octet-stream', body: o2.body })
@@ -651,6 +658,18 @@ function plan(words, offered) {
 }
 
 // ═════════════════════════════════════════════════════════════════════════
+// The same upload (1 December 2026) seen in January 2027 carries its year.
+async function lastYearUpload() {
+  const { ctx, page } = await openConsole('sam.t', { pageNow: new Date('2027-01-05T15:00:00Z'), timezoneId: 'America/New_York' });
+  model = plan;
+  await ask(page, "What's in the Specs folder?");
+  const f = await figure(page);
+  const spec = f && f.rows.find(r => r.t === 'Turf spec section 32 18 23');
+  ok('a file uploaded last year: "uploaded by you, Dec 1, 2026"', spec && /^PDF \u00b7 2\.3 MB \u00b7 14 pages \u00b7 uploaded by you, Dec 1, 2026$/.test(spec.note), spec);
+  await noErrors(page, 'console in January');
+  await ctx.close();
+}
+
 async function consoleBrowse() {
   const { ctx, page } = await openConsole('sam.t');
   model = plan;
@@ -1225,6 +1244,7 @@ const flat = o => JSON.stringify(o);
     await setUp();
     browser = await chromium.launch({ executablePath: CHROME, args: process.env.CHROME_SINGLE_PROCESS === '1' ? ['--single-process'] : [] });
     await section('The console: a folder, a find by name, files that open', consoleBrowse);
+    await section('The console: a file from last year', lastYearUpload);
     await section('Who sees what', whoSeesWhat);
     await section('The review\'s fixes', reviewFixes);
     await section('The floating panel', floatingPanel);

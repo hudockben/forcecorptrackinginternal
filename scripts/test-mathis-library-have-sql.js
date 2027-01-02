@@ -542,11 +542,17 @@ async function dbSection() {
     // ── have: the read rule over random trees ────────────────────────────
     section('have never uses a copy the login may not read (random trees, against the oracle)');
     await part('have grid', async () => {
-      const TREES = 3, FOLDERS = 30, SHAS = 8, DOCS = 136;
+      // At least three random trees, then more, each with the same checks,
+      // until they have reached every verdict and the hard cases (the rare
+      // verdicts missed three trees on about one seed in eight), up to 20.
+      const MIN_TREES = 3, MAX_TREES = 20, FOLDERS = 30, SHAS = 8, DOCS = 136;
       const wrong = { leak: [], verdict: [], copy: [], away: [] };
       let pairs = 0, used = 0, hiddenOnly = 0;
       const seenVerdicts = new Set();
-      for (let tree = 0; tree < TREES; tree++) {
+      const reached = () => ['present', 'present_unread', 'stuck_mine', 'refused_before', 'none'].every(v => seenVerdicts.has(v)) && hiddenOnly > 20;
+      let TREES = 0;
+      for (let tree = 0; tree < MIN_TREES || (tree < MAX_TREES && !reached()); tree++) {
+        TREES = tree + 1;
         await clearCo();
         const folders = new Map();
         const ids = [];
@@ -615,6 +621,7 @@ async function dbSection() {
           }
         }
       }
+      console.log(`  (${TREES} random trees from seed ${SEED})`);
       assert(`no copy a login may not read is ever used, in a verdict or as elsewhere (${used} copies used over ${pairs} answers, ${TREES} trees 8 deep)`,
         wrong.leak.length === 0 && used > 200 && pairs > 2000, wrong.leak.slice(0, 4).join('; '));
       assert('every verdict is the oracle\'s', wrong.verdict.length === 0, `${wrong.verdict.length}: ` + wrong.verdict.slice(0, 3).join(' ;; '));

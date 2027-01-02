@@ -52,6 +52,18 @@ function eq(label, actual, expected) {
 }
 const near = (a, b) => a != null && Math.abs(Number(a) - Number(b)) < 1e-6;
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+// The page's clock starts inside the fixture's year and runs from there:
+// each tab's Year filter opens on "this year", and the fixture is 2026's.
+const PAGE_NOW = Date.parse('2026-11-25T12:00:00Z');
+function fixPageClock(win) {
+  const D = win.eval('Date');
+  const shift = PAGE_NOW - D.now();
+  const Fixed = class extends D {
+    constructor(...a) { if (a.length) super(...a); else super(D.now() + shift); }
+    static now() { return D.now() + shift; }
+  };
+  win.eval('(function (F) { Date = F; })')(Fixed);
+}
 const money = n => '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const serial = iso => Math.round(Date.parse(iso + 'T00:00:00Z') / 86400000) + 25569;
 const isoOf = n => new Date((Number(n) - 25569) * 86400000).toISOString().slice(0, 10);
@@ -142,6 +154,7 @@ function loadPage() {
     url: 'https://example.test/quarry.html',
     pretendToBeVisual: true,
     beforeParse(win) {
+      fixPageClock(win);
       win.eval(fs.readFileSync(BRANDING_PATH, 'utf8'));
       win.localStorage.setItem('fct_token', 'test-token');
       win.localStorage.setItem('fct_user', JSON.stringify({
