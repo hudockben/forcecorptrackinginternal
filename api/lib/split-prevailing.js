@@ -269,8 +269,15 @@ const mayBeSplit = e => Boolean(e) && e.entry_type === 'daily' && e.status === '
  *                  as the rate fill treats a gone job)
  *   null         → a division with no prevailing wage, or no job attached
  * Entries that are not split days are left without split figures.
+ *
+ * opts.flagsOnly: read each job's record for its flag, name and number only,
+ * never the whole record. Same answers; it is for a reader that runs over a
+ * company's whole history (the OT Hours column and Mathis's job overtime,
+ * api/job-overtime.js), where whole records would bring back every job's bid
+ * items, invoices and old rows for one flag each.
  */
-async function attachPrevailingWage(sql, companyCode, entries) {
+async function attachPrevailingWage(sql, companyCode, entries, opts) {
+  const flagsOnly = Boolean(opts && opts.flagsOnly);
   const list = Array.isArray(entries) ? entries : [];
   const ids = [...new Set(list.filter(mayBeSplit).map(e => str(e.id)))];
   const idSet = new Set(ids);
@@ -325,7 +332,17 @@ async function attachPrevailingWage(sql, companyCode, entries) {
   const pwByKey = new Map();
   const labelByKey = new Map();
   if (keys.size) {
-    const rows = await sql`SELECT key, value FROM app_data WHERE key = ANY(${[...keys]})`;
+    // Only what is read below: the flag, and the name and number jobLabelOf reads.
+    const rows = flagsOnly
+      ? await sql`
+          SELECT key, jsonb_build_object(
+                   'prevailing_wage', value->'prevailing_wage',
+                   'project-name',    value->'project-name',
+                   'name',            value->'name',
+                   'job-number',      value->'job-number',
+                   'job_number',      value->'job_number') AS value
+            FROM app_data WHERE key = ANY(${[...keys]})`
+      : await sql`SELECT key, value FROM app_data WHERE key = ANY(${[...keys]})`;
     for (const r of Array.isArray(rows) ? rows : []) {
       const blob = r && r.value;
       pwByKey.set(r.key, Boolean(blob && typeof blob === 'object' && blob.prevailing_wage === true));
